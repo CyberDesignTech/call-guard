@@ -12,6 +12,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -485,6 +488,313 @@ class CallRuleEngineTest {
             )
             assertTrue(withMaster.allowed)
             assertEquals("emergency_repeat", withMaster.reason)
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun coldOpenSkipsCompletedMigrationsAndRechecksVersionAndSchemaChanges() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = context.getDatabasePath(DbContract.DATABASE_NAME)
+        file.parentFile?.mkdirs()
+        CallGuardDatabase.closeForTesting()
+        file.delete()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { createSchema(it) }
+        try {
+            CallGuardDatabase.open(context)
+            CallGuardDatabase.closeForTesting()
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
+                database.delete("app_settings", "key = ?", arrayOf("driving_mode"))
+            }
+            val unchanged = CallGuardDatabase.open(context)
+            unchanged.rawQuery("SELECT 1 FROM app_settings WHERE key = 'driving_mode'", null).use {
+                assertFalse("A current marker must avoid rerunning data migrations", it.moveToFirst())
+            }
+            CallGuardDatabase.closeForTesting()
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
+                database.execSQL("PRAGMA user_version = 9")
+                database.execSQL("DROP INDEX idx_operator_rules_country_id")
+                database.execSQL("CREATE INDEX idx_operator_rules_country_id ON operator_rules(operator_name)")
+            }
+            val migrated = CallGuardDatabase.open(context)
+            migrated.rawQuery("SELECT 1 FROM app_settings WHERE key = 'driving_mode'", null).use {
+                assertTrue(it.moveToFirst())
+            }
+            migrated.rawQuery("PRAGMA index_info(idx_operator_rules_country_id)", null).use {
+                val columns = mutableListOf<String>()
+                while (it.moveToNext()) columns.add(it.getString(it.getColumnIndexOrThrow("name")))
+                assertEquals(listOf("country_iso", "id"), columns)
+            }
+            migrated.rawQuery("PRAGMA user_version", null).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(9, it.getInt(0))
+            }
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun failedMigrationRollsBackAndCanRetry() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = context.getDatabasePath(DbContract.DATABASE_NAME)
+        file.parentFile?.mkdirs()
+        CallGuardDatabase.closeForTesting()
+        file.delete()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { database ->
+            createSchema(database)
+            database.execSQL("DROP TABLE operator_rules")
+        }
+        try {
+            assertTrue(runCatching { CallGuardDatabase.open(context) }.isFailure)
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
+                database.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'call_guard_native_migrations'",
+                    null,
+                ).use { assertFalse(it.moveToFirst()) }
+                database.execSQL(
+                    "CREATE TABLE operator_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                        "country_iso TEXT NOT NULL, operator_name TEXT NOT NULL, " +
+                        "prefixes TEXT NOT NULL, action TEXT NOT NULL)",
+                )
+            }
+            val database = CallGuardDatabase.open(context)
+            database.rawQuery("SELECT 1 FROM call_guard_native_migrations", null).use {
+                assertTrue(it.moveToFirst())
+            }
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun phoneRuleFastPathAndFallbackRespectExpiryAndExternalUpdates() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = context.getDatabasePath(DbContract.DATABASE_NAME)
+        file.parentFile?.mkdirs()
+        CallGuardDatabase.closeForTesting()
+        file.delete()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { createSchema(it) }
+        try {
+            val database = CallGuardDatabase.open(context)
+            val now = System.currentTimeMillis()
+            fun insert(phone: String, expires: Long?) {
+                database.insertOrThrow("phone_rules", null, ContentValues().apply {
+                    put("phone", phone)
+                    put("list_type", "black")
+                    put("created_at", now)
+                    if (expires == null) putNull("expires_at") else put("expires_at", expires)
+                })
+            }
+            insert("+380631234567", null)
+            insert("+380 63 555 01 02", null)
+            insert("+380631111111", now - 1)
+            val engine = CallRuleEngine(context)
+            assertEquals("blacklist", engine.evaluate("+380631234567", emptyMap()).reason)
+            assertEquals("blacklist", engine.evaluate("+380635550102", emptyMap()).reason)
+            assertEquals("default_allow", engine.evaluate("+380631111111", emptyMap()).reason)
+            database.rawQuery("SELECT COUNT(*) FROM phone_rules WHERE expires_at IS NOT NULL", null).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { external ->
+                external.delete("phone_rules", "phone = ?", arrayOf("+380631234567"))
+                external.insertOrThrow("phone_rules", null, ContentValues().apply {
+                    put("phone", "+380631234568")
+                    put("list_type", "black")
+                    put("created_at", now)
+                })
+            }
+            assertEquals("default_allow", engine.evaluate("+380631234567", emptyMap()).reason)
+            assertEquals("blacklist", engine.evaluate("+380631234568", emptyMap()).reason)
+            database.rawQuery(
+                "EXPLAIN QUERY PLAN SELECT phone FROM phone_rules WHERE list_type = ? AND phone IN (?, ?)",
+                arrayOf("black", "a", "b"),
+            ).use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.getString(3).contains("idx_phone_rules_list_phone"))
+            }
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun expiredRulesPurgedDuringScreeningDoNotReactivateAfterClockRollback() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = context.getDatabasePath(DbContract.DATABASE_NAME)
+        file.parentFile?.mkdirs()
+        CallGuardDatabase.closeForTesting()
+        file.delete()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { createSchema(it) }
+        try {
+            val database = CallGuardDatabase.open(context)
+            fun insert(phone: String, listType: String, expiresAt: Long) {
+                database.insertOrThrow("phone_rules", null, ContentValues().apply {
+                    put("phone", phone)
+                    put("list_type", listType)
+                    put("created_at", 1L)
+                    put("expires_at", expiresAt)
+                })
+            }
+            insert("+380635550101", "white", 900_000L)
+            insert("+380635550102", "black", 900_000L)
+            insert("+380635550103", "black", 2_000_000L)
+            var now = 1_000_000L
+            val engine = CallRuleEngine(context, nowMillis = { now })
+            assertEquals(
+                "protection_disabled",
+                engine.evaluate("+380635550102", mapOf(DbContract.SettingKeys.PROTECTION_ENABLED to "false")).reason,
+            )
+            CallGuardDatabase.closeForTesting()
+            now = 500_000L
+            assertEquals("default_allow", engine.evaluate("+380635550102", emptyMap()).reason)
+            assertEquals(
+                "silent_schedule",
+                engine.evaluate(
+                    "+380635550101",
+                    mapOf(DbContract.SettingKeys.MANUAL_SILENCE_ENABLED to "true"),
+                ).reason,
+            )
+            assertEquals("blacklist", engine.evaluate("+380635550103", emptyMap()).reason)
+            CallGuardDatabase.withDatabase(context) { reopened ->
+                reopened.rawQuery("SELECT COUNT(*) FROM phone_rules", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(1, it.getInt(0))
+                }
+            }
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun pendingSilentRejectionsCountOnceBeforeAndAfterPersistence() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = context.getDatabasePath(DbContract.DATABASE_NAME)
+        file.parentFile?.mkdirs()
+        CallGuardDatabase.closeForTesting()
+        file.delete()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { createSchema(it) }
+        val settings = mapOf(
+            DbContract.SettingKeys.MANUAL_SILENCE_ENABLED to "true",
+            DbContract.SettingKeys.ANSWERING_ENABLED to "true",
+            DbContract.SettingKeys.ANSWERING_EMERGENCY_REPEAT to "true",
+        )
+        val engine = CallRuleEngine(context)
+        val pending = mutableListOf<CallRuleEngine.PendingRejection>()
+        try {
+            val first = engine.evaluate("+380635550102", settings)
+            pending.add(engine.registerPendingRejection(first)!!)
+            assertEquals("silent_schedule", engine.evaluate("+380635550102", settings).reason)
+            engine.recordPendingRejection(pending.removeAt(0), first, null)
+            assertEquals("silent_schedule", engine.evaluate("+380635550102", settings).reason)
+            val second = engine.evaluate("+380635550102", settings)
+            pending.add(engine.registerPendingRejection(second)!!)
+            assertEquals("emergency_repeat", engine.evaluate("+380635550102", settings).reason)
+            assertEquals("silent_schedule", engine.evaluate("+380635550103", settings).reason)
+            CallGuardDatabase.withDatabase(context) { database ->
+                database.insertOrThrow("phone_rules", null, ContentValues().apply {
+                    put("phone", "+380635550102")
+                    put("list_type", "black")
+                    put("created_at", System.currentTimeMillis())
+                })
+            }
+            assertEquals("silent_schedule", engine.evaluate("+380635550102", settings).reason)
+            engine.recordPendingRejection(pending.removeAt(0), second, null)
+            assertEquals("silent_schedule", engine.evaluate("+380635550102", settings).reason)
+            CallGuardDatabase.withDatabase(context) { database ->
+                database.delete("phone_rules", null, null)
+                database.delete("call_logs", null, null)
+                database.execSQL(
+                    "CREATE TRIGGER reject_log BEFORE INSERT ON call_logs " +
+                        "BEGIN SELECT RAISE(ABORT, 'log failed'); END",
+                )
+            }
+            val failed = engine.evaluate("+380635550102", settings)
+            pending.add(engine.registerPendingRejection(failed)!!)
+            pending.add(engine.registerPendingRejection(failed)!!)
+            assertEquals("emergency_repeat", engine.evaluate("+380635550102", settings).reason)
+            engine.recordPendingRejection(pending.removeAt(0), failed, null)
+            assertEquals("silent_schedule", engine.evaluate("+380635550102", settings).reason)
+        } finally {
+            pending.forEach(engine::discardPendingRejection)
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun concurrentPendingPersistenceAndScreeningFinishWithoutDeadlock() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = context.getDatabasePath(DbContract.DATABASE_NAME)
+        file.parentFile?.mkdirs()
+        CallGuardDatabase.closeForTesting()
+        file.delete()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { createSchema(it) }
+        val settings = mapOf(
+            DbContract.SettingKeys.MANUAL_SILENCE_ENABLED to "true",
+            DbContract.SettingKeys.ANSWERING_ENABLED to "true",
+            DbContract.SettingKeys.ANSWERING_EMERGENCY_REPEAT to "true",
+        )
+        val engine = CallRuleEngine(context)
+        val workers = Executors.newFixedThreadPool(2)
+        val start = CountDownLatch(1)
+        var reservation: CallRuleEngine.PendingRejection? = null
+        try {
+            val first = engine.evaluate("+380635550102", settings)
+            reservation = engine.registerPendingRejection(first)!!
+            val pending = reservation
+            val writer = workers.submit {
+                start.await()
+                engine.recordPendingRejection(pending, first, null)
+            }
+            val reader = workers.submit<String> {
+                start.await()
+                engine.evaluate("+380635550102", settings).reason
+            }
+            start.countDown()
+            writer.get(10, TimeUnit.SECONDS)
+            assertEquals("silent_schedule", reader.get(10, TimeUnit.SECONDS))
+            assertEquals("silent_schedule", engine.evaluate("+380635550102", settings).reason)
+        } finally {
+            start.countDown()
+            workers.shutdownNow()
+            workers.awaitTermination(10, TimeUnit.SECONDS)
+            engine.discardPendingRejection(reservation)
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun reminderWhitelistIgnoresExpiredMatchingRulesWithoutPurgingThem() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = context.getDatabasePath(DbContract.DATABASE_NAME)
+        file.parentFile?.mkdirs()
+        CallGuardDatabase.closeForTesting()
+        file.delete()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { createSchema(it) }
+        try {
+            val database = CallGuardDatabase.open(context)
+            database.insertOrThrow("phone_rules", null, ContentValues().apply {
+                put("phone", "+380 63 555 01 02")
+                put("list_type", "white")
+                put("created_at", System.currentTimeMillis() - 10_000)
+                put("expires_at", System.currentTimeMillis() - 1_000)
+            })
+            assertTrue(CallReminderStore.addToWhitelistIfAbsent(context, "+380635550102"))
+            assertFalse(CallReminderStore.addToWhitelistIfAbsent(context, "+380635550102"))
+            database.rawQuery(
+                "SELECT expires_at FROM phone_rules WHERE list_type = 'white' ORDER BY id",
+                null,
+            ).use {
+                assertTrue(it.moveToNext())
+                assertFalse(it.isNull(0))
+                assertTrue(it.moveToNext())
+                assertTrue(it.isNull(0))
+                assertFalse(it.moveToNext())
+            }
+            assertEquals("allowlist", CallRuleEngine(context).evaluate("+380635550102", emptyMap()).reason)
         } finally {
             CallGuardDatabase.closeForTesting()
         }

@@ -26,67 +26,90 @@ class CallGuardScreeningService : CallScreeningService() {
         }
         val phoneNumber = callDetails.handle?.schemeSpecificPart.orEmpty()
         val wakeLock = acquireWakeLock()
-        executor.execute {
-            val appContext = applicationContext
-            // One settings snapshot covers both the rule engine and the answering module.
-            val settings = runCatching {
-                CallGuardDatabase.readSettings(appContext)
-            }.getOrNull()
-            val ruleEngine = CallRuleEngine(appContext)
-            var verdict = ruleEngine.evaluate(phoneNumber, settings)
-            val shouldRejectForAnswering = runCatching {
-                OptionalAnsweringModule.shouldRejectUnknownCall(
-                    appContext,
-                    phoneNumber,
-                    verdict,
-                    settings,
-                )
-            }.onFailure {
-                Log.e(TAG, "Could not evaluate callback-assistant rule", it)
-            }.getOrDefault(false)
-            if (shouldRejectForAnswering) {
-                verdict = verdict.copy(
-                    allowed = false,
-                    reason = "not_in_contacts",
-                    phoneNumber = if (
-                        PhoneNumbers.isHidden(phoneNumber) ||
-                        phoneNumber.equals(PhoneNumbers.HIDDEN_NUMBER, ignoreCase = true)
-                    ) {
-                        PhoneNumbers.HIDDEN_NUMBER
-                    } else {
-                        verdict.phoneNumber
-                    },
-                )
-            }
-            val response = CallResponse.Builder().apply {
-                if (!verdict.allowed) {
-                    setDisallowCall(true)
-                    setRejectCall(true)
-                    setSkipCallLog(false)
-                    setSkipNotification(true)
-                }
-            }.build()
-
-            mainHandler.post {
-                try {
-                    respondToCall(callDetails, response)
-                } catch (error: Exception) {
-                    Log.e(TAG, "Could not return the call-screening response", error)
-                }
-                // Reply first, then do optional notification and SQLite work while holding
-                // a short wake lock. This prevents Doze from suspending the worker between
-                // the rejected response and its durable call-log insert.
-                executor.execute {
-                    completePostResponseWork(
-                        appContext = appContext,
-                        originalPhoneNumber = phoneNumber,
-                        verdict = verdict,
-                        settings = settings,
-                        ruleEngine = ruleEngine,
-                        wakeLock = wakeLock,
+        runCatching { screeningExecutor.execute {
+            var pending: CallRuleEngine.PendingRejection? = null
+            try {
+                val appContext = applicationContext
+                // One settings snapshot covers both the rule engine and the answering module.
+                val settings = runCatching {
+                    CallGuardDatabase.readSettings(appContext)
+                }.getOrNull()
+                val ruleEngine = CallRuleEngine(appContext)
+                var verdict = ruleEngine.evaluate(phoneNumber, settings)
+                val shouldRejectForAnswering = runCatching {
+                    OptionalAnsweringModule.shouldRejectUnknownCall(
+                        appContext,
+                        phoneNumber,
+                        verdict,
+                        settings,
+                    )
+                }.onFailure {
+                    Log.e(TAG, "Could not evaluate callback-assistant rule", it)
+                }.getOrDefault(false)
+                if (shouldRejectForAnswering) {
+                    verdict = verdict.copy(
+                        allowed = false,
+                        reason = "not_in_contacts",
+                        phoneNumber = if (
+                            PhoneNumbers.isHidden(phoneNumber) ||
+                            phoneNumber.equals(PhoneNumbers.HIDDEN_NUMBER, ignoreCase = true)
+                        ) {
+                            PhoneNumbers.HIDDEN_NUMBER
+                        } else {
+                            verdict.phoneNumber
+                        },
                     )
                 }
+                val response = CallResponse.Builder().apply {
+                    if (!verdict.allowed) {
+                        setDisallowCall(true)
+                        setRejectCall(true)
+                        setSkipCallLog(false)
+                        setSkipNotification(true)
+                    }
+                }.build()
+
+                // Reserve silent rejections before another screening pass can run.
+                // The post-response worker replaces this reservation with the durable log.
+                pending = ruleEngine.registerPendingRejection(verdict)
+                val reservation = pending
+                check(mainHandler.post {
+                    try {
+                        respondToCall(callDetails, response)
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Could not return the call-screening response", error)
+                    }
+                    // Reply before optional notification and persistence.
+                    try {
+                        postResponseExecutor.execute {
+                            try {
+                                completePostResponseWork(
+                                    appContext = appContext,
+                                    originalPhoneNumber = phoneNumber,
+                                    verdict = verdict,
+                                    settings = settings,
+                                    ruleEngine = ruleEngine,
+                                    pending = reservation,
+                                    wakeLock = wakeLock,
+                                )
+                            } finally {
+                                ruleEngine.discardPendingRejection(reservation)
+                            }
+                        }
+                    } catch (error: Exception) {
+                        ruleEngine.discardPendingRejection(reservation)
+                        releaseWakeLock(wakeLock)
+                        Log.e(TAG, "Could not schedule call-screening side effects", error)
+                    }
+                }) { "Could not schedule the call-screening response" }
+            } catch (error: Exception) {
+                CallRuleEngine(applicationContext).discardPendingRejection(pending)
+                releaseWakeLock(wakeLock)
+                Log.e(TAG, "Could not screen the call", error)
             }
+        } }.onFailure {
+            releaseWakeLock(wakeLock)
+            Log.e(TAG, "Could not schedule call screening", it)
         }
     }
 
@@ -96,6 +119,7 @@ class CallGuardScreeningService : CallScreeningService() {
         verdict: CallRuleVerdict,
         settings: Map<String, String>?,
         ruleEngine: CallRuleEngine,
+        pending: CallRuleEngine.PendingRejection?,
         wakeLock: PowerManager.WakeLock?,
     ) {
         CallScreeningPostResponseWork.complete(
@@ -119,7 +143,7 @@ class CallGuardScreeningService : CallScreeningService() {
                 }.onFailure {
                     Log.w(TAG, "Could not look up blocked-call contact name", it)
                 }.getOrNull()
-                ruleEngine.recordCallLog(verdict.phoneNumber, verdict.reason, contactName)
+                ruleEngine.recordPendingRejection(pending, verdict, contactName)
             },
             notifyCallHandled = { onDelivered ->
                 CallScreeningEvents.notifyCallHandled(onDelivered)
@@ -150,8 +174,11 @@ class CallGuardScreeningService : CallScreeningService() {
         const val TAG = "CallGuardScreening"
         const val WAKE_LOCK_TIMEOUT_MS = 10_000L
         val mainHandler = Handler(Looper.getMainLooper())
-        val executor = Executors.newSingleThreadExecutor { runnable ->
+        val screeningExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "CallGuardScreeningWorker").apply { isDaemon = true }
+        }
+        val postResponseExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "CallGuardPostResponseWorker").apply { isDaemon = true }
         }
     }
 }

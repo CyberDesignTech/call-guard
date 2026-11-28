@@ -12,27 +12,32 @@ class DndScheduleReceiver : BroadcastReceiver() {
         if (intent.action != DndScheduleScheduler.ACTION_SYNC_SCHEDULE) return
         val appContext = context.applicationContext
         val pendingResult = goAsync()
-        worker.execute {
-            try {
-                DndSyncController.syncWithActiveModes(appContext)
-                val settings = CallGuardDatabase.readSettings(appContext)
-                CallNotificationHelper.updateStatusIndicator(
-                    context = appContext,
-                    enabled = BootCompletedReceiver.hasCallScreeningRole(appContext) &&
-                        settings[DbContract.SettingKeys.STATUS_TRAY_ICON_ENABLED]
-                            ?.toBooleanStrictOrNull() != false,
-                    protectionEnabled = settings[DbContract.SettingKeys.PROTECTION_ENABLED]
-                        ?.toBooleanStrictOrNull() ?: true,
-                    drivingMode = settings[DbContract.SettingKeys.DRIVING_MODE]
-                        ?.toBooleanStrictOrNull() ?: false,
-                    locale = settings[DbContract.SettingKeys.LOCALE] ?: "english",
-                )
-                CallGateWidgetProvider.requestUpdate(appContext)
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not synchronize DND at the schedule boundary", error)
-            } finally {
-                pendingResult.finish()
+        try {
+            worker.execute {
+                try {
+                    DndSyncController.syncWithActiveModes(appContext)
+                    val settings = CallGuardDatabase.readSettings(appContext)
+                    CallNotificationHelper.updateStatusIndicator(
+                        context = appContext,
+                        enabled = BootCompletedReceiver.hasCallScreeningRole(appContext) &&
+                            settings[DbContract.SettingKeys.STATUS_TRAY_ICON_ENABLED]
+                                ?.toBooleanStrictOrNull() != false,
+                        protectionEnabled = settings[DbContract.SettingKeys.PROTECTION_ENABLED]
+                            ?.toBooleanStrictOrNull() ?: true,
+                        drivingMode = settings[DbContract.SettingKeys.DRIVING_MODE]
+                            ?.toBooleanStrictOrNull() ?: false,
+                        locale = settings[DbContract.SettingKeys.LOCALE] ?: "english",
+                    )
+                    CallGateWidgetProvider.requestUpdate(appContext)
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not synchronize DND at the schedule boundary", error)
+                } finally {
+                    pendingResult.finish()
+                }
             }
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not queue DND schedule synchronization", error)
+            pendingResult.finish()
         }
     }
 

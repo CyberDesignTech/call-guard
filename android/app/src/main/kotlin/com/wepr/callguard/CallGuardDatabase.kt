@@ -2,7 +2,6 @@ package com.wepr.callguard
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Process-wide singleton for the SQLite file shared with Flutter's sqflite layer.
@@ -11,11 +10,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * reminders and notifications do not reopen it for every read/write.
  */
 object CallGuardDatabase {
-    private val repeatColumnsChecked = AtomicBoolean(false)
-    private val callLogContactNameChecked = AtomicBoolean(false)
-    private val phoneRuleExpiresAtChecked = AtomicBoolean(false)
-    private val countryAreaCodesChecked = AtomicBoolean(false)
-
+    private const val NATIVE_MIGRATION_VERSION = 1
+    private const val MIGRATION_TABLE = "call_guard_native_migrations"
     @Volatile
     private var instance: SQLiteDatabase? = null
 
@@ -36,10 +32,6 @@ object CallGuardDatabase {
         synchronized(this) {
             instance?.close()
             instance = null
-            repeatColumnsChecked.set(false)
-            callLogContactNameChecked.set(false)
-            phoneRuleExpiresAtChecked.set(false)
-            countryAreaCodesChecked.set(false)
         }
     }
 
@@ -66,22 +58,73 @@ object CallGuardDatabase {
         // sqflite's Android getDatabasesPath() resolves to Context.getDatabasePath().
         val databaseFile = appContext.getDatabasePath(DbContract.DATABASE_NAME)
         check(databaseFile.isFile) { "Call Guard database does not exist" }
-        return SQLiteDatabase.openDatabase(
+        val database = SQLiteDatabase.openDatabase(
             databaseFile.absolutePath,
             null,
             SQLiteDatabase.OPEN_READWRITE,
-        ).apply {
-            rawQuery("PRAGMA busy_timeout = ${DbContract.BUSY_TIMEOUT_MS}", null).use { }
-            ensureRepeatColumns(this)
-            ensureCallLogContactNameColumn(this)
-            ensurePhoneRuleExpiresAtColumn(this)
-            ensureCountryAreaCodesColumn(this)
-            migrateLegacyStatusTraySettings(this)
-            ensureCallbackSettings(this)
-            ensureFixedLineOperators(this)
-            ensureSpainFranceCatalog(this)
-            ensureIndexes(this)
+        )
+        try {
+            database.rawQuery("PRAGMA busy_timeout = ${DbContract.BUSY_TIMEOUT_MS}", null).use { }
+            if (!migrationsCurrent(database)) {
+                // Flutter owns user_version. The native marker is committed only
+                // after all compatibility work, and invalidated by schema changes.
+                database.beginTransaction()
+                try {
+                    if (!migrationsCurrent(database)) {
+                        ensureRepeatColumns(database)
+                        ensureCallLogContactNameColumn(database)
+                        ensurePhoneRuleExpiresAtColumn(database)
+                        ensureCountryAreaCodesColumn(database)
+                        migrateLegacyStatusTraySettings(database)
+                        ensureCallbackSettings(database)
+                        ensureFixedLineOperators(database)
+                        ensureSpainFranceCatalog(database)
+                        ensureIndexes(database)
+                        database.execSQL(
+                            "CREATE TABLE IF NOT EXISTS $MIGRATION_TABLE " +
+                                "(id INTEGER PRIMARY KEY, native_version INTEGER NOT NULL, " +
+                                "flutter_version INTEGER NOT NULL, schema_version INTEGER NOT NULL)",
+                        )
+                        database.execSQL(
+                            "INSERT OR REPLACE INTO $MIGRATION_TABLE " +
+                                "(id, native_version, flutter_version, schema_version) VALUES (1, ?, ?, ?)",
+                            arrayOf(NATIVE_MIGRATION_VERSION, pragmaVersion(database, "user_version"),
+                                pragmaVersion(database, "schema_version")),
+                        )
+                    }
+                    database.setTransactionSuccessful()
+                } finally {
+                    database.endTransaction()
+                }
+            }
+            return database
+        } catch (error: Exception) {
+            database.close()
+            throw error
         }
+    }
+
+    private fun pragmaVersion(database: SQLiteDatabase, pragma: String): Int =
+        database.rawQuery("PRAGMA $pragma", null).use { cursor ->
+            check(cursor.moveToFirst())
+            cursor.getInt(0)
+        }
+
+    private fun migrationsCurrent(database: SQLiteDatabase): Boolean {
+        val schemaVersion = pragmaVersion(database, "schema_version")
+        val flutterVersion = pragmaVersion(database, "user_version")
+        val hasMarker = database.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            arrayOf(MIGRATION_TABLE),
+        ).use { it.moveToFirst() }
+        if (!hasMarker) return false
+        val current = database.rawQuery(
+            "SELECT 1 FROM $MIGRATION_TABLE WHERE id = 1 AND native_version = ? " +
+                "AND flutter_version = ? AND schema_version = ?",
+            arrayOf(NATIVE_MIGRATION_VERSION.toString(), flutterVersion.toString(), schemaVersion.toString()),
+        ).use { it.moveToFirst() }
+        return current && schemaVersion == pragmaVersion(database, "schema_version") &&
+            flutterVersion == pragmaVersion(database, "user_version")
     }
 
     private fun ensureIndexes(database: SQLiteDatabase) {
@@ -90,7 +133,14 @@ object CallGuardDatabase {
                 "ON ${DbContract.PhoneRules.TABLE}(" +
                 "${DbContract.PhoneRules.LIST_TYPE}, ${DbContract.PhoneRules.EXPIRES_AT})",
         )
-        database.execSQL("DROP INDEX IF EXISTS idx_operator_rules_country_id")
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_phone_rules_list_phone " +
+                "ON ${DbContract.PhoneRules.TABLE}(" +
+                "${DbContract.PhoneRules.LIST_TYPE}, ${DbContract.PhoneRules.PHONE})",
+        )
+        if (!operatorIndexIsCompatible(database)) {
+            database.execSQL("DROP INDEX IF EXISTS idx_operator_rules_country_id")
+        }
         database.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_operator_rules_country_id " +
                 "ON ${DbContract.OperatorRules.TABLE}(" +
@@ -103,46 +153,67 @@ object CallGuardDatabase {
         )
     }
 
-    /** Adds columns introduced after the first release; runs at most once per process. */
+    private fun operatorIndexIsCompatible(database: SQLiteDatabase): Boolean {
+        val compatibleFlags = database.rawQuery(
+            "PRAGMA index_list(${DbContract.OperatorRules.TABLE})",
+            null,
+        ).use { cursor ->
+            val name = cursor.getColumnIndexOrThrow("name")
+            val unique = cursor.getColumnIndexOrThrow("unique")
+            val partial = cursor.getColumnIndexOrThrow("partial")
+            var matches = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(name) == "idx_operator_rules_country_id") {
+                    matches = cursor.getInt(unique) == 0 && cursor.getInt(partial) == 0
+                    break
+                }
+            }
+            matches
+        }
+        if (!compatibleFlags) return false
+        return database.rawQuery("PRAGMA index_xinfo(idx_operator_rules_country_id)", null).use { cursor ->
+            val name = cursor.getColumnIndexOrThrow("name")
+            val key = cursor.getColumnIndexOrThrow("key")
+            val desc = cursor.getColumnIndexOrThrow("desc")
+            val collation = cursor.getColumnIndexOrThrow("coll")
+            val columns = mutableListOf<String>()
+            while (cursor.moveToNext()) {
+                if (cursor.getInt(key) == 0) continue
+                if (cursor.isNull(name) || cursor.getInt(desc) != 0 ||
+                    !cursor.getString(collation).equals("BINARY", ignoreCase = true)
+                ) return@use false
+                columns.add(cursor.getString(name))
+            }
+            columns == listOf(DbContract.OperatorRules.COUNTRY_ISO, DbContract.OperatorRules.ID)
+        }
+    }
+
+    /** Adds columns introduced after the first release. */
     private fun ensureRepeatColumns(database: SQLiteDatabase) {
-        if (!repeatColumnsChecked.compareAndSet(false, true)) return
-        try {
-            val columns = mutableSetOf<String>()
-            database.rawQuery(
-                "PRAGMA table_info(${DbContract.CallReminders.TABLE})",
-                null,
-            ).use { cursor ->
-                val nameColumn = cursor.getColumnIndexOrThrow("name")
-                while (cursor.moveToNext()) columns.add(cursor.getString(nameColumn))
-            }
-            if (DbContract.CallReminders.REPEAT_TYPE !in columns) {
-                database.execSQL(
-                    "ALTER TABLE ${DbContract.CallReminders.TABLE} ADD COLUMN " +
-                        "${DbContract.CallReminders.REPEAT_TYPE} TEXT NOT NULL DEFAULT 'none'",
-                )
-            }
-            if (DbContract.CallReminders.REPEAT_INTERVAL !in columns) {
-                database.execSQL(
-                    "ALTER TABLE ${DbContract.CallReminders.TABLE} ADD COLUMN " +
-                        "${DbContract.CallReminders.REPEAT_INTERVAL} INTEGER NOT NULL DEFAULT 1",
-                )
-            }
-            if (DbContract.CallReminders.LAST_FIRED_AT !in columns) {
-                database.execSQL(
-                    "ALTER TABLE ${DbContract.CallReminders.TABLE} ADD COLUMN " +
-                        "${DbContract.CallReminders.LAST_FIRED_AT} INTEGER",
-                )
-            }
-            if (DbContract.CallReminders.CREATED_AT !in columns) {
-                database.execSQL(
-                    "ALTER TABLE ${DbContract.CallReminders.TABLE} ADD COLUMN " +
-                        "${DbContract.CallReminders.CREATED_AT} INTEGER NOT NULL DEFAULT 0",
-                )
-            }
-        } catch (error: Exception) {
-            // Allow a later call to retry the migration instead of caching a failure.
-            repeatColumnsChecked.set(false)
-            throw error
+        val columns = tableColumns(database, DbContract.CallReminders.TABLE)
+        if (DbContract.CallReminders.REPEAT_TYPE !in columns) {
+            database.execSQL(
+                "ALTER TABLE ${DbContract.CallReminders.TABLE} ADD COLUMN " +
+                    "${DbContract.CallReminders.REPEAT_TYPE} TEXT NOT NULL DEFAULT 'none'",
+            )
+        }
+        if (DbContract.CallReminders.REPEAT_INTERVAL !in columns) {
+            database.execSQL(
+                "ALTER TABLE ${DbContract.CallReminders.TABLE} ADD COLUMN " +
+                    "${DbContract.CallReminders.REPEAT_INTERVAL} INTEGER NOT NULL DEFAULT 1",
+            )
+        }
+        if (DbContract.CallReminders.LAST_FIRED_AT !in columns) {
+            database.execSQL(
+                "ALTER TABLE ${DbContract.CallReminders.TABLE} ADD COLUMN " +
+                    "${DbContract.CallReminders.LAST_FIRED_AT} INTEGER",
+            )
+        }
+        if (DbContract.CallReminders.CREATED_AT !in columns) {
+            database.execSQL(
+                "ALTER TABLE ${DbContract.CallReminders.TABLE} ADD COLUMN " +
+                    "${DbContract.CallReminders.CREATED_AT} INTEGER NOT NULL DEFAULT 0",
+            )
         }
     }
 
@@ -166,74 +237,44 @@ object CallGuardDatabase {
     }
 
     private fun ensureCallLogContactNameColumn(database: SQLiteDatabase) {
-        if (!callLogContactNameChecked.compareAndSet(false, true)) return
-        try {
-            val columns = mutableSetOf<String>()
-            database.rawQuery(
-                "PRAGMA table_info(${DbContract.CallLogs.TABLE})",
-                null,
-            ).use { cursor ->
-                val nameColumn = cursor.getColumnIndexOrThrow("name")
-                while (cursor.moveToNext()) columns.add(cursor.getString(nameColumn))
-            }
-            if (columns.isNotEmpty() && DbContract.CallLogs.CONTACT_NAME !in columns) {
-                database.execSQL(
-                    "ALTER TABLE ${DbContract.CallLogs.TABLE} ADD COLUMN " +
-                        "${DbContract.CallLogs.CONTACT_NAME} TEXT",
-                )
-            }
-        } catch (error: Exception) {
-            callLogContactNameChecked.set(false)
-            throw error
+        val columns = tableColumns(database, DbContract.CallLogs.TABLE)
+        if (columns.isNotEmpty() && DbContract.CallLogs.CONTACT_NAME !in columns) {
+            database.execSQL(
+                "ALTER TABLE ${DbContract.CallLogs.TABLE} ADD COLUMN " +
+                    "${DbContract.CallLogs.CONTACT_NAME} TEXT",
+            )
         }
     }
 
     private fun ensurePhoneRuleExpiresAtColumn(database: SQLiteDatabase) {
-        if (!phoneRuleExpiresAtChecked.compareAndSet(false, true)) return
-        try {
-            val columns = mutableSetOf<String>()
-            database.rawQuery(
-                "PRAGMA table_info(${DbContract.PhoneRules.TABLE})",
-                null,
-            ).use { cursor ->
-                val nameColumn = cursor.getColumnIndexOrThrow("name")
-                while (cursor.moveToNext()) columns.add(cursor.getString(nameColumn))
-            }
-            if (columns.isNotEmpty() && DbContract.PhoneRules.EXPIRES_AT !in columns) {
-                database.execSQL(
-                    "ALTER TABLE ${DbContract.PhoneRules.TABLE} ADD COLUMN " +
-                        "${DbContract.PhoneRules.EXPIRES_AT} INTEGER",
-                )
-            }
-        } catch (error: Exception) {
-            phoneRuleExpiresAtChecked.set(false)
-            throw error
+        val columns = tableColumns(database, DbContract.PhoneRules.TABLE)
+        if (columns.isNotEmpty() && DbContract.PhoneRules.EXPIRES_AT !in columns) {
+            database.execSQL(
+                "ALTER TABLE ${DbContract.PhoneRules.TABLE} ADD COLUMN " +
+                    "${DbContract.PhoneRules.EXPIRES_AT} INTEGER",
+            )
         }
     }
 
     private fun ensureCountryAreaCodesColumn(database: SQLiteDatabase) {
-        if (!countryAreaCodesChecked.compareAndSet(false, true)) return
-        try {
-            val columns = mutableSetOf<String>()
-            database.rawQuery(
-                "PRAGMA table_info(${DbContract.CountryRules.TABLE})",
-                null,
-            ).use { cursor ->
-                val nameColumn = cursor.getColumnIndexOrThrow("name")
-                while (cursor.moveToNext()) columns.add(cursor.getString(nameColumn))
-            }
-            if (columns.isNotEmpty() &&
-                DbContract.CountryRules.AREA_CODES !in columns
-            ) {
-                database.execSQL(
-                    "ALTER TABLE ${DbContract.CountryRules.TABLE} ADD COLUMN " +
-                        "${DbContract.CountryRules.AREA_CODES} TEXT NOT NULL DEFAULT ''",
-                )
-            }
-        } catch (error: Exception) {
-            countryAreaCodesChecked.set(false)
-            throw error
+        val columns = tableColumns(database, DbContract.CountryRules.TABLE)
+        if (columns.isNotEmpty() && DbContract.CountryRules.AREA_CODES !in columns) {
+            database.execSQL(
+                "ALTER TABLE ${DbContract.CountryRules.TABLE} ADD COLUMN " +
+                    "${DbContract.CountryRules.AREA_CODES} TEXT NOT NULL DEFAULT ''",
+            )
         }
+    }
+
+    private fun tableColumns(database: SQLiteDatabase, table: String): Set<String> {
+        val columns = mutableSetOf<String>()
+        database.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameColumn = cursor.getColumnIndexOrThrow("name")
+            while (cursor.moveToNext()) {
+                columns.add(cursor.getString(nameColumn))
+            }
+        }
+        return columns
     }
 
     /**

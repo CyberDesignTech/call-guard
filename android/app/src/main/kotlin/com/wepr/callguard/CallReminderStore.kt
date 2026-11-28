@@ -229,8 +229,10 @@ object CallReminderStore {
                 val alreadyAllowed = database.query(
                     DbContract.PhoneRules.TABLE,
                     arrayOf(DbContract.PhoneRules.PHONE),
-                    "${DbContract.PhoneRules.LIST_TYPE} = ?",
-                    arrayOf(DbContract.PhoneRules.WHITE),
+                    "${DbContract.PhoneRules.LIST_TYPE} = ? AND " +
+                        "(${DbContract.PhoneRules.EXPIRES_AT} IS NULL OR " +
+                        "${DbContract.PhoneRules.EXPIRES_AT} > ?)",
+                    arrayOf(DbContract.PhoneRules.WHITE, System.currentTimeMillis().toString()),
                     null,
                     null,
                     null,

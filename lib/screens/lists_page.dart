@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
 import '../data/database_helper.dart';
@@ -46,6 +47,10 @@ class ListsPageState extends State<ListsPage>
   final _countryPageKey = GlobalKey<CountryOperatorsPageState>();
   List<ListEntry> _whitelist = [];
   List<ListEntry> _blacklist = [];
+  List<Map<String, Object?>>? _whiteRows;
+  List<Map<String, Object?>>? _blackRows;
+  Future<void>? _rulesReload;
+  bool _rulesReloadPending = false;
   Timer? _refreshTimer;
 
   @override
@@ -58,7 +63,7 @@ class ListsPageState extends State<ListsPage>
     _refreshTimer = Timer.periodic(const Duration(seconds: 3), (_) {
       if (widget.isActive &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        unawaited(_reloadRules());
+        unawaited(_reloadRules(poll: true));
       }
     });
   }
@@ -74,9 +79,6 @@ class ListsPageState extends State<ListsPage>
     }
     if (oldWidget.callHandledRequest != widget.callHandledRequest) {
       unawaited(_reloadRules());
-      unawaited(
-        _countryPageKey.currentState?.refresh() ?? Future<void>.value(),
-      );
     }
   }
 
@@ -133,15 +135,47 @@ class ListsPageState extends State<ListsPage>
     return false;
   }
 
-  Future<void> _reloadRules() async {
-    final whiteRows = await widget.database.getPhoneRules('white');
-    final blackRows = await widget.database.getPhoneRules('black');
-    if (!mounted) return;
-    setState(() {
-      _whitelist = whiteRows.map(_entryFromRow).toList();
-      _blacklist = blackRows.map(_entryFromRow).toList();
-      _loadingRules = false;
-    });
+  Future<void> _reloadRules({bool poll = false}) {
+    if (_rulesReload != null) {
+      if (!poll) _rulesReloadPending = true;
+      return _rulesReload!;
+    }
+    return _rulesReload = _loadRules();
+  }
+
+  Future<void> _loadRules() async {
+    try {
+      do {
+        _rulesReloadPending = false;
+        final whiteRows = await widget.database.getPhoneRules('white');
+        final blackRows = await widget.database.getPhoneRules('black');
+        if (!mounted) return;
+        if (_loadingRules ||
+            !_sameRows(_whiteRows, whiteRows) ||
+            !_sameRows(_blackRows, blackRows)) {
+          setState(() {
+            _whiteRows = whiteRows;
+            _blackRows = blackRows;
+            _whitelist = whiteRows.map(_entryFromRow).toList();
+            _blacklist = blackRows.map(_entryFromRow).toList();
+            _loadingRules = false;
+          });
+        }
+      } while (_rulesReloadPending);
+    } finally {
+      _rulesReload = null;
+    }
+  }
+
+  bool _sameRows(
+    List<Map<String, Object?>>? previous,
+    List<Map<String, Object?>> current,
+  ) {
+    if (previous == null || previous.length != current.length) return false;
+    for (var index = 0; index < current.length; index++) {
+      if (!mapEquals(previous[index], current[index])) return false;
+    }
+    return true;
   }
 
   ListEntry _entryFromRow(Map<String, Object?> row) {

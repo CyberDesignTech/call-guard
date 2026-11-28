@@ -433,9 +433,10 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun syncDndState(result: MethodChannel.Result) {
-        simulationExecutor.execute {
+        integrationExecutor.execute {
             try {
                 DndSyncController.syncWithActiveModes(applicationContext)
+                CallGateWidgetProvider.requestUpdate(applicationContext)
                 runOnUiThread { result.success(true) }
             } catch (error: Exception) {
                 runOnUiThread {
@@ -450,15 +451,21 @@ class MainActivity : FlutterActivity() {
         val protectionEnabled = call.argument<Boolean>("protectionEnabled") ?: true
         val drivingMode = call.argument<Boolean>("drivingMode") ?: false
         val locale = call.argument<String>("locale")
-        CallNotificationHelper.updateStatusIndicator(
-            context = applicationContext,
-            enabled = enabled,
-            protectionEnabled = protectionEnabled,
-            drivingMode = drivingMode,
-            locale = locale,
-        )
-        CallGateWidgetProvider.requestUpdate(applicationContext)
-        result.success(true)
+        integrationExecutor.execute {
+            try {
+                CallNotificationHelper.updateStatusIndicator(
+                    context = applicationContext,
+                    enabled = enabled,
+                    protectionEnabled = protectionEnabled,
+                    drivingMode = drivingMode,
+                    locale = locale,
+                )
+                CallGateWidgetProvider.requestUpdate(applicationContext)
+                runOnUiThread { result.success(true) }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("STATUS_UPDATE_FAILED", error.message, null) }
+            }
+        }
     }
 
     private fun launchNotificationSettings(): Boolean = try {
@@ -782,6 +789,9 @@ class MainActivity : FlutterActivity() {
         )
         val simulationExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "CallGuardCallSimulation").apply { isDaemon = true }
+        }
+        val integrationExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "CallGuardIntegration").apply { isDaemon = true }
         }
     }
 }

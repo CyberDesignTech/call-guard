@@ -39,6 +39,11 @@ class CallRuleEngine(
     },
 ) {
     private val appContext = context.applicationContext
+    private var nowMillis: () -> Long = System::currentTimeMillis
+
+    internal constructor(context: Context, nowMillis: () -> Long) : this(context) {
+        this.nowMillis = nowMillis
+    }
 
     /** Evaluates one number, allowing the call if the local database is unavailable. */
     fun evaluate(phoneNumber: String?): CallRuleVerdict =
@@ -69,6 +74,10 @@ class CallRuleEngine(
 
     /** Persists a rejected-call event for the journal and emergency-repeat rule. */
     fun recordCallLog(phoneNumber: String, reason: String, contactName: String? = null) {
+        recordCallLogAt(phoneNumber, reason, contactName, System.currentTimeMillis())
+    }
+
+    private fun recordCallLogAt(phoneNumber: String, reason: String, contactName: String?, timestamp: Long) {
         try {
             CallGuardDatabase.withDatabase(appContext) { database ->
                 database.beginTransaction()
@@ -80,7 +89,7 @@ class CallRuleEngine(
                         )
                         put(DbContract.CallLogs.CONTACT_NAME, contactName)
                         put(DbContract.CallLogs.REASON, reason)
-                        put(DbContract.CallLogs.TIMESTAMP, System.currentTimeMillis())
+                        put(DbContract.CallLogs.TIMESTAMP, timestamp)
                     }
                     database.insertOrThrow(DbContract.CallLogs.TABLE, null, values)
                     database.execSQL(
@@ -98,6 +107,45 @@ class CallRuleEngine(
             Log.e(TAG, "Could not persist blocked-call log", error)
         }
     }
+
+    internal fun registerPendingRejection(verdict: CallRuleVerdict): PendingRejection? {
+        if (verdict.allowed || verdict.reason != "silent_schedule" ||
+            verdict.phoneNumber.isBlank() ||
+            verdict.phoneNumber.equals(PhoneNumbers.HIDDEN_NUMBER, ignoreCase = true)
+        ) return null
+        val pending = PendingRejection(verdict.phoneNumber, System.currentTimeMillis())
+        synchronized(pendingLock) {
+            pendingRejections.removeAll { it.timestamp < pending.timestamp - EMERGENCY_REPEAT_WINDOW_MS }
+            pendingRejections.add(pending)
+        }
+        return pending
+    }
+
+    internal fun recordPendingRejection(
+        pending: PendingRejection?,
+        verdict: CallRuleVerdict,
+        contactName: String?,
+    ) {
+        if (pending == null) {
+            recordCallLog(verdict.phoneNumber, verdict.reason, contactName)
+            return
+        }
+        // Both readers and persistence acquire pendingLock before touching the
+        // call-log database, so a reservation is never counted with its log.
+        synchronized(pendingLock) {
+            try {
+                recordCallLogAt(verdict.phoneNumber, verdict.reason, contactName, pending.timestamp)
+            } finally {
+                pendingRejections.remove(pending)
+            }
+        }
+    }
+
+    internal fun discardPendingRejection(pending: PendingRejection?) {
+        if (pending != null) synchronized(pendingLock) { pendingRejections.remove(pending) }
+    }
+
+    internal class PendingRejection(val phone: String, val timestamp: Long)
 
     private fun evaluate(
         database: SQLiteDatabase,
@@ -334,21 +382,27 @@ class CallRuleEngine(
         rawPhone: String,
         canonicalPhone: String,
     ): Boolean {
-        val now = System.currentTimeMillis()
-        database.rawQuery(
-            "SELECT ${DbContract.PhoneRules.PHONE} FROM ${DbContract.PhoneRules.TABLE} " +
-                "WHERE ${DbContract.PhoneRules.LIST_TYPE} = ? AND " +
-                "(${DbContract.PhoneRules.EXPIRES_AT} IS NULL OR " +
-                "${DbContract.PhoneRules.EXPIRES_AT} > ?)",
-            arrayOf(listType, now.toString()),
-        ).use { cursor ->
-            val phoneColumn = cursor.getColumnIndexOrThrow(DbContract.PhoneRules.PHONE)
-            while (cursor.moveToNext()) {
-                val storedPhone = cursor.getString(phoneColumn).orEmpty()
-                if (samePhone(rawPhone, canonicalPhone, storedPhone)) return true
+        val now = nowMillis()
+        val baseQuery = "SELECT ${DbContract.PhoneRules.PHONE} FROM ${DbContract.PhoneRules.TABLE} " +
+            "WHERE ${DbContract.PhoneRules.LIST_TYPE} = ? AND " +
+            "(${DbContract.PhoneRules.EXPIRES_AT} IS NULL OR ${DbContract.PhoneRules.EXPIRES_AT} > ?)"
+        fun queryMatches(sql: String, args: Array<String>): Boolean {
+            database.rawQuery(sql, args).use { cursor ->
+                val phoneColumn = cursor.getColumnIndexOrThrow(DbContract.PhoneRules.PHONE)
+                while (cursor.moveToNext()) {
+                    val storedPhone = cursor.getString(phoneColumn).orEmpty()
+                    if (samePhone(rawPhone, canonicalPhone, storedPhone)) return true
+                }
             }
+            return false
         }
-        return false
+        // The shared database has no normalized key maintained by every writer.
+        // Exact candidates are only a fast path; Android's phone comparison still
+        // requires a full fallback for formatted and region-dependent matches.
+        return queryMatches(
+            "$baseQuery AND ${DbContract.PhoneRules.PHONE} IN (?, ?)",
+            arrayOf(listType, now.toString(), rawPhone, canonicalPhone),
+        ) || queryMatches(baseQuery, arrayOf(listType, now.toString()))
     }
 
     private fun purgeExpiredPhoneRules(database: SQLiteDatabase) {
@@ -356,7 +410,7 @@ class CallRuleEngine(
             DbContract.PhoneRules.TABLE,
             "${DbContract.PhoneRules.EXPIRES_AT} IS NOT NULL AND " +
                 "${DbContract.PhoneRules.EXPIRES_AT} <= ?",
-            arrayOf(System.currentTimeMillis().toString()),
+            arrayOf(nowMillis().toString()),
         )
     }
 
@@ -369,12 +423,16 @@ class CallRuleEngine(
     private fun hasRecentRejectedSilenceCalls(
         database: SQLiteDatabase,
         canonicalPhone: String,
-    ): Boolean {
+    ): Boolean = synchronized(pendingLock) {
         val cutoff = System.currentTimeMillis() - EMERGENCY_REPEAT_WINDOW_MS
         val targetDigits = PhoneNumbers.digits(canonicalPhone)
-        if (targetDigits.isEmpty()) return false
+        if (targetDigits.isEmpty()) return@synchronized false
 
-        var rejectedMatches = 0
+        var rejectedMatches = pendingRejections.count {
+            it.timestamp >= cutoff &&
+                PhoneNumbers.digits(PhoneNumbers.canonicalize(appContext, it.phone)) == targetDigits
+        }
+        if (rejectedMatches >= EMERGENCY_REPEAT_MIN_REJECTED_CALLS) return@synchronized true
         database.rawQuery(
             "SELECT ${DbContract.CallLogs.PHONE} FROM ${DbContract.CallLogs.TABLE} " +
                 "WHERE ${DbContract.CallLogs.TIMESTAMP} >= ? AND " +
@@ -388,11 +446,11 @@ class CallRuleEngine(
                 val recentCanonical = PhoneNumbers.canonicalize(appContext, recentPhone)
                 if (PhoneNumbers.digits(recentCanonical) == targetDigits) {
                     rejectedMatches++
-                    if (rejectedMatches >= EMERGENCY_REPEAT_MIN_REJECTED_CALLS) return true
+                    if (rejectedMatches >= EMERGENCY_REPEAT_MIN_REJECTED_CALLS) return@synchronized true
                 }
             }
         }
-        return false
+        false
     }
 
     /**
@@ -475,6 +533,8 @@ class CallRuleEngine(
     )
 
     private companion object {
+        val pendingLock = Any()
+        val pendingRejections = mutableListOf<PendingRejection>()
         const val TAG = "CallGuardRuleEngine"
         const val ACTION_ALLOW = "allow"
         const val ACTION_BLOCK = "block"

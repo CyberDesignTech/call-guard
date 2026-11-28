@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -22,10 +23,6 @@ import '../widgets/common/section_heading.dart';
 import '../widgets/reminder_card.dart';
 
 /// Displays local reminders and the rejected-call journal.
-///
-/// The journal polling path compares count and newest timestamp before calling
-/// `setState`, avoiding rebuilds when the native screening service has not
-/// inserted a new record.
 class MorePage extends StatefulWidget {
   const MorePage({
     required this.database,
@@ -55,11 +52,15 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
   int _segment = 0;
   List<Reminder> _reminders = [];
   List<CallLogEntry> _logs = [];
-  bool _loading = true;
+  bool _remindersLoaded = false;
+  bool _logsLoaded = false;
   bool _notificationsGranted = false;
-  int? _lastLogCount;
-  int? _lastLogTimestamp;
-  int? _lastLogId;
+  List<Map<String, Object?>>? _reminderRows;
+  List<Map<String, Object?>>? _logRows;
+  Future<void>? _remindersReload;
+  Future<void>? _logsReload;
+  bool _remindersReloadPending = false;
+  bool _logsReloadPending = false;
   Timer? _refreshTimer;
   final _screeningChannel = CallScreeningChannel();
 
@@ -74,9 +75,9 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
       if (widget.isActive &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         if (_segment == 1) {
-          unawaited(_reloadLogs());
+          unawaited(_reloadLogs(poll: true));
         } else {
-          unawaited(_reloadReminders());
+          unawaited(_reloadReminders(poll: true));
         }
       }
     });
@@ -88,7 +89,7 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
     if (oldWidget.journalOpenRequest != widget.journalOpenRequest &&
         widget.journalOpenRequest > 0) {
       setState(() => _segment = 1);
-      unawaited(_reload());
+      unawaited(_reloadLogs());
     }
     if (oldWidget.callHandledRequest != widget.callHandledRequest) {
       unawaited(_reload());
@@ -121,58 +122,81 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
   }
 
   Future<void> _reload() async {
-    final reminderRows = await widget.database.getReminders();
-    final logRows = await widget.database.getCallLogs();
-    if (!mounted) return;
-    setState(() {
-      _reminders = reminderRows.map(_reminderFromRow).toList();
-      _logs = logRows.map(_logFromRow).toList();
-      _lastLogCount = logRows.length;
-      _lastLogTimestamp = logRows.isEmpty
-          ? null
-          : logRows.first['timestamp'] as int?;
-      _lastLogId = logRows.isEmpty ? null : logRows.first['id'] as int?;
-      _loading = false;
-    });
+    await Future.wait([_reloadReminders(), _reloadLogs()]);
   }
 
-  /// Reloads the journal only when its observable ordering state changed.
-  Future<void> _reloadLogs() async {
-    final logRows = await widget.database.getCallLogs();
-    if (!mounted) return;
-    final latestTimestamp = logRows.isEmpty
-        ? null
-        : logRows.first['timestamp'] as int?;
-    final latestId = logRows.isEmpty ? null : logRows.first['id'] as int?;
-    if (!_loading &&
-        _lastLogCount == logRows.length &&
-        _lastLogTimestamp == latestTimestamp &&
-        _lastLogId == latestId) {
-      return;
+  Future<void> _reloadLogs({bool poll = false}) {
+    if (_logsReload != null) {
+      if (!poll) _logsReloadPending = true;
+      return _logsReload!;
     }
-    setState(() {
-      _logs = logRows.map(_logFromRow).toList();
-      _lastLogCount = logRows.length;
-      _lastLogTimestamp = latestTimestamp;
-      _lastLogId = latestId;
-      _loading = false;
-    });
+    return _logsReload = _loadLogs();
   }
 
-  Future<void> _reloadReminders() async {
-    final reminderRows = await widget.database.getReminders();
-    if (!mounted) return;
-    setState(() {
-      _reminders = reminderRows.map(_reminderFromRow).toList();
-      _loading = false;
-    });
+  Future<void> _loadLogs() async {
+    try {
+      do {
+        _logsReloadPending = false;
+        final rows = await widget.database.getCallLogs();
+        if (!mounted) return;
+        if (!_logsLoaded || !_sameRows(_logRows, rows)) {
+          setState(() {
+            _logRows = rows;
+            _logs = rows.map(_logFromRow).toList();
+            _logsLoaded = true;
+          });
+        }
+      } while (_logsReloadPending);
+    } finally {
+      _logsReload = null;
+    }
+  }
+
+  Future<void> _reloadReminders({bool poll = false}) {
+    if (_remindersReload != null) {
+      if (!poll) _remindersReloadPending = true;
+      return _remindersReload!;
+    }
+    return _remindersReload = _loadReminders();
+  }
+
+  Future<void> _loadReminders() async {
+    try {
+      do {
+        _remindersReloadPending = false;
+        final rows = await widget.database.getReminders();
+        if (!mounted) return;
+        if (!_remindersLoaded || !_sameRows(_reminderRows, rows)) {
+          setState(() {
+            _reminderRows = rows;
+            _reminders = rows.map(_reminderFromRow).toList();
+            _remindersLoaded = true;
+          });
+        }
+      } while (_remindersReloadPending);
+    } finally {
+      _remindersReload = null;
+    }
+  }
+
+  bool _sameRows(
+    List<Map<String, Object?>>? previous,
+    List<Map<String, Object?>> current,
+  ) {
+    if (previous == null || previous.length != current.length) return false;
+    for (var index = 0; index < current.length; index++) {
+      if (!mapEquals(previous[index], current[index])) return false;
+    }
+    return true;
   }
 
   Future<void> _refreshNotificationStatus() async {
     try {
       final permissions = await _screeningChannel.checkPermissions();
       if (!mounted) return;
-      setState(() => _notificationsGranted = permissions.notificationsGranted);
+      if (_notificationsGranted != permissions.notificationsGranted) {
+        setState(() => _notificationsGranted = permissions.notificationsGranted);
+      }
       if (permissions.notificationsGranted) {
         await _screeningChannel.restorePendingReminders();
       }
@@ -264,7 +288,7 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
     } on MissingPluginException {
       // Scheduling is available only on Android.
     }
-    await _reload();
+    await _reloadReminders();
   }
 
   Future<void> _deleteReminder(Reminder reminder) async {
@@ -278,7 +302,7 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
       // Scheduling is available only on Android.
     }
     await widget.database.deleteReminder(id);
-    await _reload();
+    await _reloadReminders();
   }
 
   Future<void> _editReminderTime(Reminder reminder) async {
@@ -741,7 +765,7 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
       } on MissingPluginException {
         // AlarmManager scheduling is available only on Android.
       }
-      await _reload();
+      await _reloadReminders();
     }
   }
 
@@ -753,95 +777,110 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: _reload,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
-        children: [
-          PageIntro(
-            eyebrow: widget.strings.call('moreEyebrow'),
-            title: widget.strings.moreTitle,
-            subtitle: widget.strings.call('moreSubtitle'),
+    final children = <Widget>[
+      PageIntro(
+        eyebrow: widget.strings.call('moreEyebrow'),
+        title: widget.strings.moreTitle,
+        subtitle: widget.strings.call('moreSubtitle'),
+      ),
+      const SizedBox(height: 17),
+      AppPanel(
+        child: RuleSwitch(
+          icon: Icons.shield_outlined,
+          title: widget.strings.call('statusIndicatorTitle'),
+          subtitle: widget.strings.call('statusIndicatorSubtitle'),
+          value: widget.statusIndicatorEnabled,
+          onChanged: widget.onStatusIndicatorChanged,
+          iconColor: AppPalette.blue,
+          iconBackground: AppPalette.bluePale,
+        ),
+      ),
+      const SizedBox(height: 10),
+      const SizedBox(height: 8),
+      SegmentedButton<int>(
+        showSelectedIcon: false,
+        segments: [
+          ButtonSegment<int>(
+            value: 0,
+            icon: Icon(Icons.notifications_none_rounded, size: 17),
+            label: Text(widget.strings.call('remindersSegment')),
           ),
-          const SizedBox(height: 17),
-          AppPanel(
-            child: RuleSwitch(
-              icon: Icons.shield_outlined,
-              title: widget.strings.call('statusIndicatorTitle'),
-              subtitle: widget.strings.call('statusIndicatorSubtitle'),
-              value: widget.statusIndicatorEnabled,
-              onChanged: widget.onStatusIndicatorChanged,
-              iconColor: AppPalette.blue,
-              iconBackground: AppPalette.bluePale,
-            ),
-          ),
-          const SizedBox(height: 10),
-          const SizedBox(height: 8),
-          SegmentedButton<int>(
-            showSelectedIcon: false,
-            segments: [
-              ButtonSegment<int>(
-                value: 0,
-                icon: Icon(Icons.notifications_none_rounded, size: 17),
-                label: Text(widget.strings.call('remindersSegment')),
-              ),
-              ButtonSegment<int>(
-                value: 1,
-                icon: Icon(Icons.receipt_long_outlined, size: 17),
-                label: Text(widget.strings.call('journalSegment')),
-              ),
-            ],
-            selected: {_segment},
-            onSelectionChanged: (selection) {
-              setState(() => _segment = selection.first);
-              if (selection.first == 1) {
-                unawaited(_reloadLogs());
-              } else {
-                unawaited(_reloadReminders());
-              }
-            },
-            style: ButtonStyle(
-              textStyle: const WidgetStatePropertyAll(
-                TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
-              ),
-              padding: const WidgetStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: 5, vertical: 13),
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          if (_segment == 0) ..._reminderContent() else ..._journalContent(),
-          const SizedBox(height: 22),
-          Center(
-            child: Column(
-              children: [
-                Text(
-                  widget.strings.call('copyrightLine'),
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant
-                        .withValues(alpha: 0.52),
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  widget.strings.call('footerCollective'),
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant
-                        .withValues(alpha: 0.52),
-                  ),
-                ),
-              ],
-            ),
+          ButtonSegment<int>(
+            value: 1,
+            icon: Icon(Icons.receipt_long_outlined, size: 17),
+            label: Text(widget.strings.call('journalSegment')),
           ),
         ],
+        selected: {_segment},
+        onSelectionChanged: (selection) {
+          setState(() => _segment = selection.first);
+          if (selection.first == 1) {
+            unawaited(_reloadLogs());
+          } else {
+            unawaited(_reloadReminders());
+          }
+        },
+        style: ButtonStyle(
+          textStyle: const WidgetStatePropertyAll(
+            TextStyle(fontSize: 10, fontWeight: FontWeight.w700),
+          ),
+          padding: const WidgetStatePropertyAll(
+            EdgeInsets.symmetric(horizontal: 5, vertical: 13),
+          ),
+        ),
+      ),
+      const SizedBox(height: 18),
+      if (_segment == 0) ..._reminderHeader() else ..._journalHeader(),
+    ];
+    final itemCount = _segment == 0 ? _reminders.length : _logs.length;
+    final footer = <Widget>[
+      if (_segment == 0) ..._reminderFooter(),
+      const SizedBox(height: 22),
+      Center(
+        child: Column(
+          children: [
+            Text(
+              widget.strings.call('copyrightLine'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant
+                    .withValues(alpha: 0.52),
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              widget.strings.call('footerCollective'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant
+                    .withValues(alpha: 0.52),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ];
+    return RefreshIndicator(
+      onRefresh: _reload,
+      child: ListView.builder(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
+        itemCount: children.length + itemCount + footer.length,
+        itemBuilder: (context, index) {
+          if (index < children.length) return children[index];
+          index -= children.length;
+          if (index < itemCount) {
+            return _segment == 0
+                ? _reminderCard(_reminders[index])
+                : _journalCard(_logs[index]);
+          }
+          return footer[index - itemCount];
+        },
       ),
     );
   }
 
-  List<Widget> _reminderContent() => [
+  List<Widget> _reminderHeader() => [
     if (!_notificationsGranted) ...[
       Container(
         padding: const EdgeInsets.all(15),
@@ -892,26 +931,27 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
       subtitle: widget.strings.call('remindersLocalHint'),
     ),
     const SizedBox(height: 11),
-    if (_loading)
+    if (!_remindersLoaded)
       const Center(child: CircularProgressIndicator())
     else if (_reminders.isEmpty)
-      EmptyState(label: widget.strings.call('noReminders'))
-    else
-      ..._reminders.map(
-        (reminder) => Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: ReminderCard(
-            reminder: reminder,
-            strings: widget.strings,
-            dateLabel: _dateTimeLabel(reminder.remindAt),
-            repeatLabel: _repeatLabel(reminder),
-            onCall: () => _dialReminder(reminder.phone),
-            onEditTime: () => _editReminderTime(reminder),
-            onToggleDone: () => _toggleReminder(reminder),
-            onDelete: () => _deleteReminder(reminder),
-          ),
-        ),
-      ),
+      EmptyState(label: widget.strings.call('noReminders')),
+  ];
+
+  Widget _reminderCard(Reminder reminder) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: ReminderCard(
+      reminder: reminder,
+      strings: widget.strings,
+      dateLabel: _dateTimeLabel(reminder.remindAt),
+      repeatLabel: _repeatLabel(reminder),
+      onCall: () => _dialReminder(reminder.phone),
+      onEditTime: () => _editReminderTime(reminder),
+      onToggleDone: () => _toggleReminder(reminder),
+      onDelete: () => _deleteReminder(reminder),
+    ),
+  );
+
+  List<Widget> _reminderFooter() => [
     const SizedBox(height: 2),
     FilledButton.icon(
       onPressed: _createReminder,
@@ -925,7 +965,7 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
     ),
   ];
 
-  List<Widget> _journalContent() => [
+  List<Widget> _journalHeader() => [
     Row(
       children: [
         Expanded(
@@ -955,70 +995,68 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
         ),
       ),
     const SizedBox(height: 11),
-    if (_loading)
+    if (!_logsLoaded)
       const Center(child: CircularProgressIndicator())
     else if (_logs.isEmpty)
-      EmptyState(label: widget.strings.call('noLogs'))
-    else
-      ..._logs.map((entry) {
-        final tint = switch (entry.reason) {
-          'silent_schedule' => const Color(0xFF7663D9),
-          'hidden_number' => AppPalette.amber,
-          'country_block' ||
-          'international_block' ||
-          'blacklist' ||
-          'short_number_block' => AppPalette.red,
-          'operator_block' => const Color(0xFFE07A2E),
-          'non_contacts' || 'not_in_contacts' => const Color(0xFFE07A2E),
-          'allowlist_only' => const Color(0xFFE07A2E),
-          'driving_mode' => AppPalette.red,
-          'country_allow' ||
-          'operator_allow' ||
-          'allowlist' ||
-          'emergency_repeat' ||
-          'emergency_service' => AppPalette.green,
-          _ => AppPalette.blue,
-        };
-        final icon = switch (entry.reason) {
-          'silent_schedule' => Icons.notifications_off_outlined,
-          'hidden_number' => Icons.visibility_off_outlined,
-          'country_block' => Icons.public_rounded,
-          'international_block' => Icons.language_rounded,
-          'operator_block' => Icons.cell_tower_rounded,
-          'non_contacts' || 'not_in_contacts' => Icons.person_off_outlined,
-          'allowlist_only' => Icons.playlist_add_check_rounded,
-          'driving_mode' => Icons.directions_car_rounded,
-          'short_number_block' => Icons.dialpad_rounded,
-          'country_allow' => Icons.public_rounded,
-          'operator_allow' => Icons.cell_tower_rounded,
-          'allowlist' => Icons.person_outline_rounded,
-          'emergency_repeat' => Icons.phone_callback_rounded,
-          'emergency_service' => Icons.emergency_rounded,
-          'blacklist' => Icons.block_rounded,
-          _ => Icons.check_circle_outline_rounded,
-        };
-        final canQuickAdd =
-            _isBlockedReason(entry.reason) &&
-            !entry.phone.startsWith('@') &&
-            normalizePhoneNumber(entry.phone).isNotEmpty;
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: JournalCard(
-            strings: widget.strings,
-            phone: localizedValue(widget.strings, entry.phone),
-            contactName: entry.contactName,
-            caption: _dateTimeLabel(entry.timestamp),
-            reason: localizedValue(widget.strings, entry.reason),
-            tint: tint,
-            pale: AppPalette.accentSurface(tint),
-            icon: icon,
-            onDelete: () => _deleteCallLog(entry),
-            onAdd: canQuickAdd ? () => _quickAddFromLog(entry) : null,
-            addLabel: canQuickAdd
-                ? widget.strings.call('quickAddToList')
-                : null,
-          ),
-        );
-      }),
+      EmptyState(label: widget.strings.call('noLogs')),
   ];
+
+  Widget _journalCard(CallLogEntry entry) {
+    final tint = switch (entry.reason) {
+      'silent_schedule' => const Color(0xFF7663D9),
+      'hidden_number' => AppPalette.amber,
+      'country_block' ||
+      'international_block' ||
+      'blacklist' ||
+      'short_number_block' => AppPalette.red,
+      'operator_block' => const Color(0xFFE07A2E),
+      'non_contacts' || 'not_in_contacts' => const Color(0xFFE07A2E),
+      'allowlist_only' => const Color(0xFFE07A2E),
+      'driving_mode' => AppPalette.red,
+      'country_allow' ||
+      'operator_allow' ||
+      'allowlist' ||
+      'emergency_repeat' ||
+      'emergency_service' => AppPalette.green,
+      _ => AppPalette.blue,
+    };
+    final icon = switch (entry.reason) {
+      'silent_schedule' => Icons.notifications_off_outlined,
+      'hidden_number' => Icons.visibility_off_outlined,
+      'country_block' => Icons.public_rounded,
+      'international_block' => Icons.language_rounded,
+      'operator_block' => Icons.cell_tower_rounded,
+      'non_contacts' || 'not_in_contacts' => Icons.person_off_outlined,
+      'allowlist_only' => Icons.playlist_add_check_rounded,
+      'driving_mode' => Icons.directions_car_rounded,
+      'short_number_block' => Icons.dialpad_rounded,
+      'country_allow' => Icons.public_rounded,
+      'operator_allow' => Icons.cell_tower_rounded,
+      'allowlist' => Icons.person_outline_rounded,
+      'emergency_repeat' => Icons.phone_callback_rounded,
+      'emergency_service' => Icons.emergency_rounded,
+      'blacklist' => Icons.block_rounded,
+      _ => Icons.check_circle_outline_rounded,
+    };
+    final canQuickAdd =
+        _isBlockedReason(entry.reason) &&
+        !entry.phone.startsWith('@') &&
+        normalizePhoneNumber(entry.phone).isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: JournalCard(
+        strings: widget.strings,
+        phone: localizedValue(widget.strings, entry.phone),
+        contactName: entry.contactName,
+        caption: _dateTimeLabel(entry.timestamp),
+        reason: localizedValue(widget.strings, entry.reason),
+        tint: tint,
+        pale: AppPalette.accentSurface(tint),
+        icon: icon,
+        onDelete: () => _deleteCallLog(entry),
+        onAdd: canQuickAdd ? () => _quickAddFromLog(entry) : null,
+        addLabel: canQuickAdd ? widget.strings.call('quickAddToList') : null,
+      ),
+    );
+  }
 }

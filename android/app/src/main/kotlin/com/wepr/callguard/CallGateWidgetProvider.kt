@@ -19,12 +19,22 @@ import java.util.concurrent.Executors
 /** Home-screen controls for CallGate, backed by the app's shared SQLite settings. */
 class CallGateWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
-        val settings = readSettings(context)
-        appWidgetIds.forEach { manager.updateAppWidget(it, createViews(context, settings)) }
-    }
-
-    override fun onEnabled(context: Context) {
-        requestUpdate(context)
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        try {
+            worker.execute {
+                try {
+                    render(appContext, manager, appWidgetIds)
+                } catch (error: Exception) {
+                    Log.w(TAG, "Could not update CallGate home-screen widget", error)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not queue CallGate widget update", error)
+            pendingResult.finish()
+        }
     }
 
     override fun onDisabled(context: Context) {
@@ -51,8 +61,8 @@ class CallGateWidgetProvider : AppWidgetProvider() {
             worker.execute {
                 try {
                     val (before, after) = CallGateModeStore.apply(context, action)
-                    CallGateModeStore.publish(context, after)
                     DndSyncController.syncWithActiveModes(context)
+                    CallGateModeStore.publish(context, after)
                     maybeExplainMissingDndAccess(context, before, after)
                 } catch (error: Exception) {
                     Log.e(TAG, "Could not apply widget action $action", error)
@@ -239,11 +249,12 @@ class CallGateWidgetProvider : AppWidgetProvider() {
         private const val REQUEST_SCHEDULE = 0x43475704
         private const val TAG = "CallGateWidget"
         private val mainHandler = Handler(Looper.getMainLooper())
+        private val renderLock = Any()
         private val worker = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "CallGateWidgetActions").apply { isDaemon = true }
         }
 
-        /** Immediately renders all placed widget instances from current shared settings. */
+        /** Renders all placed widget instances from current shared settings on the calling thread. */
         @JvmStatic
         fun requestUpdate(context: Context) {
             runCatching {
@@ -252,10 +263,17 @@ class CallGateWidgetProvider : AppWidgetProvider() {
                 val component = ComponentName(appContext, CallGateWidgetProvider::class.java)
                 val ids = manager.getAppWidgetIds(component)
                 if (ids.isEmpty()) return
-                val settings = readSettings(appContext)
-                val views = CallGateWidgetProvider().createViews(appContext, settings)
-                manager.updateAppWidget(ids, views)
+                render(appContext, manager, ids)
             }.onFailure { Log.w(TAG, "Could not update CallGate home-screen widget", it) }
+        }
+
+        private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {
+            if (ids.isEmpty()) return
+            synchronized(renderLock) {
+                val settings = readSettings(context)
+                val views = CallGateWidgetProvider().createViews(context, settings)
+                manager.updateAppWidget(ids, views)
+            }
         }
 
         private fun readSettings(context: Context): Map<String, String> = runCatching {

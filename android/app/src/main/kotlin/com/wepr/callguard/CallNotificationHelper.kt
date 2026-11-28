@@ -33,6 +33,7 @@ object CallNotificationHelper {
     const val STATUS_NOTIFICATION_ID = 0x43474154
 
     /** Posts or removes the persistent, silent protection state notification. */
+    @Synchronized
     fun updateStatusIndicator(
         context: Context,
         enabled: Boolean,

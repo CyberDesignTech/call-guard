@@ -74,8 +74,6 @@ object DndSyncController {
                 )
             } catch (error: Exception) {
                 Log.w(TAG, "Could not synchronize Android Do Not Disturb", error)
-            } finally {
-                CallGateWidgetProvider.requestUpdate(appContext)
             }
         }
     }
