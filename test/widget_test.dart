@@ -20,6 +20,9 @@ import 'package:call_guard/platform/call_screening_channel.dart';
 import 'package:call_guard/theme/app_palette.dart';
 import 'package:call_guard/widgets/common/app_panel.dart';
 import 'package:call_guard/widgets/common/journal_card.dart';
+import 'package:call_guard/widgets/common/operator_badge.dart';
+import 'package:call_guard/widgets/common/protection_warning.dart';
+import 'package:call_guard/widgets/support_project_dialog.dart';
 
 late DatabaseHelper _testDatabase;
 
@@ -88,6 +91,134 @@ void main() {
         matching: find.byType(Scrollable),
       )
       .first;
+
+  test('blacklist hints are localized and describe active protection', () {
+    expect(
+      AppStrings(AppLanguage.ukrainian).call('blackListHint'),
+      'Номери з чорного списку блокуються автоматично, коли захист CallGate увімкнено.',
+    );
+    expect(
+      AppStrings(AppLanguage.english).call('blackListHint'),
+      'Numbers on the blocklist are blocked automatically while CallGate protection is active.',
+    );
+    expect(
+      AppStrings(AppLanguage.polish).call('blackListHint'),
+      'Numery z czarnej listy są blokowane automatycznie, gdy ochrona CallGate jest włączona.',
+    );
+    expect(
+      AppStrings(AppLanguage.german).call('blackListHint'),
+      'Nummern auf der Sperrliste werden automatisch blockiert, solange der CallGate-Schutz aktiv ist.',
+    );
+    expect(
+      AppStrings(AppLanguage.spanish).call('blackListHint'),
+      'Los números de la lista bloqueada se bloquean automáticamente mientras la protección de CallGate está activa.',
+    );
+    expect(
+      AppStrings(AppLanguage.french).call('blackListHint'),
+      'Les numéros de la liste bloquée sont bloqués automatiquement lorsque la protection CallGate est active.',
+    );
+  });
+
+  test('operator badge mapper covers catalog brands and fallbacks', () {
+    final expectedColors = <String, Color>{
+      'Kyivstar': const Color(0xFF00A0FF),
+      'Vodafone UA': const Color(0xFFE60000),
+      'lifecell': const Color(0xFFFFD500),
+      'Orange Polska': const Color(0xFFFF7900),
+      'Play / P4': const Color(0xFF4D1979),
+      'Telekom': const Color(0xFFE20074),
+      'EE': const Color(0xFF007B85),
+      'Movistar': const Color(0xFF019DF4),
+      'Yoigo': const Color(0xFF7B1FA2),
+      'SFR': const Color(0xFFE2001A),
+      'Bouygues Telecom': const Color(0xFF009DCC),
+      'Free Mobile': const Color(0xFFCD1E25),
+    };
+    for (final entry in expectedColors.entries) {
+      expect(OperatorBadge.resolve(entry.key).color, entry.value);
+    }
+    expect(
+      OperatorBadge.resolve('Ukrtelecom / Kyiv').icon,
+      Icons.phone_in_talk_rounded,
+    );
+    expect(
+      OperatorBadge.resolve('New York / landline').icon,
+      Icons.phone_in_talk_rounded,
+    );
+    expect(
+      OperatorBadge.resolve('Toronto / landline').icon,
+      Icons.phone_in_talk_rounded,
+    );
+    expect(
+      OperatorBadge.resolve('Unknown operator').icon,
+      Icons.cell_tower_rounded,
+    );
+  });
+
+  testWidgets('protection warning uses readable dark-theme colors', (
+    tester,
+  ) async {
+    AppPalette.isDark = true;
+    addTearDown(() => AppPalette.isDark = false);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ProtectionWarning(message: 'Protection is disabled'),
+        ),
+      ),
+    );
+    final warning = tester.widget<AnimatedContainer>(
+      find.byType(AnimatedContainer),
+    );
+    final decoration = warning.decoration! as BoxDecoration;
+    expect(decoration.color, const Color(0xFF2B2111));
+    expect(
+      tester.widget<Text>(find.text('Protection is disabled')).style?.color,
+      const Color(0xFFF8FAFC),
+    );
+    expect(
+      tester.widget<Icon>(find.byIcon(Icons.shield_outlined)).color,
+      const Color(0xFFFFC96E),
+    );
+  });
+
+  testWidgets('about dialog displays package version dynamically', (
+    tester,
+  ) async {
+    const packageChannel = MethodChannel('dev.fluttercommunity.plus/package_info');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(packageChannel, (call) async {
+          expect(call.method, 'getAll');
+          return <String, dynamic>{
+            'appName': 'Call Gate',
+            'packageName': 'com.wepr.callguard',
+            'version': '2.6.2',
+            'buildNumber': '39',
+            'buildSignature': '',
+            'installerStore': null,
+          };
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(packageChannel, null),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showAboutAppDialog(
+              context,
+              const AppStrings(AppLanguage.ukrainian),
+            ),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.text('Версія  v2.6.2'), findsOneWidget);
+  });
 
   test(
     'fresh database seeds defaults and catalogs but not user records',
@@ -1000,6 +1131,22 @@ void main() {
       });
       addTearDown(
         () => messenger.setMockMethodCallHandler(screeningChannel, null),
+      );
+      const packageChannel = MethodChannel(
+        'dev.fluttercommunity.plus/package_info',
+      );
+      messenger.setMockMethodCallHandler(packageChannel, (call) async {
+        return <String, dynamic>{
+          'appName': 'Call Gate',
+          'packageName': 'com.wepr.callguard',
+          'version': '2.6.2',
+          'buildNumber': '39',
+          'buildSignature': '',
+          'installerStore': null,
+        };
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(packageChannel, null),
       );
 
       Future<void> selectHistoryEntry() async {
@@ -2859,7 +3006,7 @@ void main() {
     await tester.tap(aboutMenuItem);
     await tester.pumpAndSettle();
     expect(find.text('Call Gate'), findsOneWidget);
-    expect(find.textContaining('v2.6.0'), findsOneWidget);
+    expect(find.textContaining('v2.6.2'), findsOneWidget);
     expect(find.text('© 2026 CyberDesignTech Dev'), findsOneWidget);
     expect(
       find.textContaining('CyberDesignTech Dev із фокусом'),

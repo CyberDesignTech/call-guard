@@ -123,7 +123,7 @@ const Map<String, String> stringsEs = {
   'listsEyebrow': 'GESTIÓN DE NÚMEROS',
   'listsSubtitle': 'Elige de quién quieres recibir llamadas entrantes.',
   'whiteListHint': 'Las llamadas entrantes de estos contactos pueden pasar incluso durante el silencio.',
-  'blackListHint': 'Números de ejemplo para bloquear llamadas entrantes; el bloqueo no está conectado.',
+  'blackListHint': 'Los números de la lista bloqueada se bloquean automáticamente mientras la protección de CallGate está activa.',
   'phoneNumber': 'Número de teléfono',
   'phoneNumberHint': '+380 ...',
   'optionalName': 'Nombre (opcional)',

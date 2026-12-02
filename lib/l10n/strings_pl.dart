@@ -122,7 +122,7 @@ const Map<String, String> stringsPl = {
   'listsEyebrow': 'ZARZĄDZANIE NUMERAMI',
   'listsSubtitle': 'Wybierz, od kogo przyjmować połączenia przychodzące.',
   'whiteListHint': 'Połączenia przychodzące od tych kontaktów będą odbierane także w trybie ciszy.',
-  'blackListHint': 'Przykładowe numery do blokowania połączeń przychodzących; blokowanie nie jest aktywne.',
+  'blackListHint': 'Numery z czarnej listy są blokowane automatycznie, gdy ochrona CallGate jest włączona.',
   'phoneNumber': 'Numer telefonu',
   'phoneNumberHint': '+380 ...',
   'optionalName': 'Nazwa (opcjonalnie)',

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../l10n/app_strings.dart';
 import '../platform/call_screening_channel.dart';
@@ -8,6 +9,7 @@ import 'common/shield_phone_logo.dart';
 
 Future<void> showAboutAppDialog(BuildContext context, AppStrings strings) {
   final channel = CallScreeningChannel();
+  final packageInfo = PackageInfo.fromPlatform();
   Future<void> openUrl(String url) async {
     try {
       await channel.openExternalUrl(url);
@@ -27,11 +29,14 @@ Future<void> showAboutAppDialog(BuildContext context, AppStrings strings) {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              '${strings.call('versionLabel')}  v2.6.0',
-              style: TextStyle(
-                color: AppPalette.accent(AppPalette.blue),
-                fontWeight: FontWeight.w800,
+            FutureBuilder<PackageInfo>(
+              future: packageInfo,
+              builder: (context, snapshot) => Text(
+                '${strings.call('versionLabel')}  v${snapshot.data?.version ?? '—'}',
+                style: TextStyle(
+                  color: AppPalette.accent(AppPalette.blue),
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
             const SizedBox(height: 12),

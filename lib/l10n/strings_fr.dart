@@ -123,7 +123,7 @@ const Map<String, String> stringsFr = {
   'listsSubtitle': 'Choisissez de qui recevoir des appels entrants.',
   'whiteListHint':
       'Les appels entrants de ces contacts passent même en mode silence.',
-  'blackListHint': 'Exemples de numéros à bloquer pour les appels entrants ; le blocage est inactif.',
+  'blackListHint': 'Les numéros de la liste bloquée sont bloqués automatiquement lorsque la protection CallGate est active.',
   'phoneNumber': 'Numéro de téléphone',
   'phoneNumberHint': '+380 ...',
   'optionalName': 'Nom (facultatif)',

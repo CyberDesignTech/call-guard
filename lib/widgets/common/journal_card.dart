@@ -5,6 +5,7 @@ import '../../l10n/app_strings.dart';
 import '../../theme/app_palette.dart';
 import 'app_panel.dart';
 import 'icon_box.dart';
+import 'operator_badge.dart';
 import 'tag.dart';
 
 class JournalCard extends StatelessWidget {
@@ -17,6 +18,7 @@ class JournalCard extends StatelessWidget {
     required this.tint,
     required this.pale,
     required this.icon,
+    this.operatorName,
     this.onDelete,
     this.onAdd,
     this.addLabel,
@@ -30,6 +32,7 @@ class JournalCard extends StatelessWidget {
   final Color tint;
   final Color pale;
   final IconData icon;
+  final String? operatorName;
   final VoidCallback? onDelete;
   final VoidCallback? onAdd;
   final String? addLabel;
@@ -52,7 +55,9 @@ class JournalCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                IconBox(icon: icon, color: tint, background: pale),
+                operatorName == null
+                    ? IconBox(icon: icon, color: tint, background: pale)
+                    : OperatorBadge(name: operatorName!, size: 32),
                 const SizedBox(width: 11),
                 Expanded(
                   child: Column(

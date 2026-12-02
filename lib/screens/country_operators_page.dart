@@ -8,6 +8,7 @@ import '../l10n/app_strings.dart';
 import '../models/country_models.dart';
 import '../theme/app_palette.dart';
 import '../widgets/common/app_panel.dart';
+import '../widgets/common/operator_badge.dart';
 import '../widgets/common/tag.dart';
 
 const _detailedCountryOrder = <String>[
@@ -600,10 +601,9 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
         ),
         child: Row(
           children: [
-            Icon(
-              Icons.cell_tower_rounded,
-              color: AppPalette.accent(AppPalette.blue),
-              size: 19,
+            OperatorBadge(
+              name: operator.nameKey ?? _operatorName(operator),
+              size: 30,
             ),
             const SizedBox(width: 8),
             Expanded(

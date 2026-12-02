@@ -1012,6 +1012,10 @@ class MorePageState extends State<MorePage> with WidgetsBindingObserver {
             tint: tint,
             pale: AppPalette.accentSurface(tint),
             icon: icon,
+            operatorName: entry.reason == 'operator_block' ||
+                    entry.reason == 'operator_allow'
+                ? entry.reason
+                : null,
             onDelete: () => _deleteCallLog(entry),
             onAdd: canQuickAdd ? () => _quickAddFromLog(entry) : null,
             addLabel: canQuickAdd
