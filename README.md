@@ -1,4 +1,4 @@
-# CallGate v2.6.1
+# CallGate v2.6.2
 
 **CallGate** is an offline call manager for Android. Screen incoming calls, set quiet hours, and choose who can reach you—with no ads, subscriptions, accounts, or internet permission in the app manifest.
 
@@ -7,7 +7,7 @@
 
 - **Website:** [cyberdesigntech.link](https://www.cyberdesigntech.link)
 - **Privacy policy:** [CallGate Privacy Policy](https://www.cyberdesigntech.link/privacy.html)
-- **Download:** [Latest GitHub release](https://github.com/CyberDesignTech/call-guard/releases/latest) · [CallGate-2.6.1.apk](release/CallGate-2.6.1.apk)
+- **Download:** [Latest GitHub release](https://github.com/CyberDesignTech/call-guard/releases/latest) · [CallGate-2.6.2.apk](release/CallGate-2.6.2.apk)
 
 ## Features
 
