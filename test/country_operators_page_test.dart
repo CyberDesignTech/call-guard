@@ -177,6 +177,83 @@ void main() {
     expect(find.byKey(const Key('prefix-chip-UA-73-blocked')), findsWidgets);
     expect(find.byKey(const Key('prefix-chip-UA-63-neutral')), findsWidgets);
   });
+
+  testWidgets('changing an individual prefix rule refreshes chips instantly', (
+    tester,
+  ) async {
+    await tester.runAsync(
+      () => database.insertOperator(
+        countryIso: 'UA',
+        name: 'Custom 73',
+        prefixes: const ['73'],
+        action: 'block',
+      ),
+    );
+    await pump(tester, AppLanguage.english);
+    await tester.tap(find.text('Ukraine').first);
+    await tester.pumpAndSettle();
+
+    final blockedChip = find.byKey(const Key('prefix-chip-UA-73-blocked'));
+    final neutralChip = find.byKey(const Key('prefix-chip-UA-73-neutral'));
+    final allowedChip = find.byKey(const Key('prefix-chip-UA-73-allowed'));
+    // lifecell chip and the custom rule's own chip are both red.
+    expect(blockedChip, findsNWidgets(2));
+    expect(neutralChip, findsNothing);
+
+    final customRow = find
+        .ancestor(of: find.text('Custom 73'), matching: find.byType(Row))
+        .first;
+    final menu = find.descendant(
+      of: customRow,
+      matching: find.byType(PopupMenuButton<RuleState>),
+    );
+
+    Future<void> choose(String label) async {
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pump();
+    }
+
+    // blocked -> neutral: no reload, no extra await on the database.
+    await choose('Neutral');
+    expect(blockedChip, findsNothing);
+    expect(neutralChip, findsNWidgets(2));
+    expect(
+      find.descendant(of: customRow, matching: find.text('Neutral')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: neutralChip.first,
+        matching: find.byIcon(Icons.block_rounded),
+      ),
+      findsNothing,
+    );
+
+    // neutral -> allowed turns both chips green with the allowed icon.
+    await choose('Allowed');
+    expect(neutralChip, findsNothing);
+    expect(allowedChip, findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: allowedChip.first,
+        matching: find.byIcon(Icons.check_circle_outline_rounded),
+      ),
+      findsOneWidget,
+    );
+
+    // allowed -> blocked returns to red; persisted value matches the UI.
+    await choose('Blocked');
+    expect(blockedChip, findsNWidgets(2));
+    expect(allowedChip, findsNothing);
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final row = (await database.getOperators('UA'))
+          .singleWhere((r) => r['operator_name'] == 'Custom 73');
+      expect(row['action'], 'block');
+    });
+  });
 }
 
 void unawaited_(Future<void> future) {}

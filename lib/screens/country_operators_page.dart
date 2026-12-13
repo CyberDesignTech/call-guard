@@ -186,11 +186,34 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
     );
   }
 
-  void _setOperatorAction(OperatorEntry operator, RuleState value) {
-    setState(() => operator.action = value);
+  /// Recomputes the per-country prefix status map from the in-memory
+  /// operators, so chips and rule rows always reflect the current actions.
+  Map<String, Map<String, RuleState>> _groupAllPrefixRules() => {
+    for (final country in _countries)
+      country.isoCode: groupPrefixRules(country.operators),
+  };
+
+  Future<void> _setOperatorAction(
+    OperatorEntry operator,
+    RuleState value,
+  ) async {
+    final previous = operator.action;
+    // Optimistic update: action and grouped prefix map change in one frame.
+    setState(() {
+      operator.action = value;
+      _prefixRules = _groupAllPrefixRules();
+    });
     final id = operator.id;
-    if (id != null) {
-      unawaited(widget.database.updateOperatorAction(id, _storedRule(value)));
+    if (id == null) return;
+    try {
+      await widget.database.updateOperatorAction(id, _storedRule(value));
+    } catch (_) {
+      // Keep the UI truthful if SQLite rejected the write.
+      if (!mounted) return;
+      setState(() {
+        operator.action = previous;
+        _prefixRules = _groupAllPrefixRules();
+      });
     }
   }
 
