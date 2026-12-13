@@ -7,7 +7,7 @@
 
 - **Website:** [callgate.cyberdesigntech.link](https://callgate.cyberdesigntech.link)
 - **Privacy policy:** [CallGate Privacy Policy](https://callgate.cyberdesigntech.link/privacy.html)
-- **Download:** [Latest GitHub release](https://github.com/CyberDesignTech/call-guard/releases/latest) · [CallGate-2.7.0.apk](release/CallGate-2.7.0.apk)
+- **Download:** [Google Play](https://play.google.com/store/apps/details?id=com.wepr.callguard)
 
 ## Features
 

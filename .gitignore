@@ -51,8 +51,6 @@ build/
 .callguard_deploy*
 *.apk
 *.aab
-# APKs are ignored by default; keep the published release APK trackable.
-!release/CallGate-*.apk
 
 # Web landing page is deployed separately.
 landing/
