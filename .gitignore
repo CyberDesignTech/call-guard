@@ -74,3 +74,7 @@ app.*.map.json
 # Generated promotional video drafts and their local toolchains
 brag-output/
 /brag-output-*/
+
+# Generated Google Play marketing screenshots (see test/store_screenshots_generator_test.dart)
+store_assets/
+hub_landing/

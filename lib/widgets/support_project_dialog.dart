@@ -57,7 +57,7 @@ Future<void> showAboutAppDialog(BuildContext context, AppStrings strings) {
               leading: const Icon(Icons.language_rounded),
               title: Text(strings.call('developerWebsite')),
               trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-              onTap: () => openUrl('https://www.cyberdesigntech.link/'),
+              onTap: () => openUrl('https://callgate.cyberdesigntech.link/'),
             ),
             ListTile(
               dense: true,
@@ -75,7 +75,7 @@ Future<void> showAboutAppDialog(BuildContext context, AppStrings strings) {
               title: Text(strings.call('privacyPolicy')),
               trailing: const Icon(Icons.open_in_new_rounded, size: 18),
               onTap: () =>
-                  openUrl('https://www.cyberdesigntech.link/privacy.html'),
+                  openUrl('https://callgate.cyberdesigntech.link/privacy.html'),
             ),
             ListTile(
               dense: true,
@@ -83,7 +83,7 @@ Future<void> showAboutAppDialog(BuildContext context, AppStrings strings) {
               leading: const Icon(Icons.help_outline_rounded),
               title: Text(strings.call('aboutHelpFaq')),
               trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-              onTap: () => openUrl('https://www.cyberdesigntech.link/#faq'),
+              onTap: () => openUrl('https://callgate.cyberdesigntech.link/#faq'),
             ),
             const SizedBox(height: 8),
             Text(

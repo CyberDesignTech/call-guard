@@ -31,7 +31,7 @@ class _TermsWelcomeDialogState extends State<TermsWelcomeDialog> {
   Future<void> _openPrivacyPolicy() async {
     try {
       await CallScreeningChannel().openExternalUrl(
-        'https://www.cyberdesigntech.link/privacy.html',
+        'https://callgate.cyberdesigntech.link/privacy.html',
       );
     } on PlatformException {
       // The terms remain available if no browser can open the policy.

@@ -3006,7 +3006,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       openedUrls,
-      contains('https://www.cyberdesigntech.link/privacy.html'),
+      contains('https://callgate.cyberdesigntech.link/privacy.html'),
     );
     await tester.tap(find.text('Закрити вікно'));
     await tester.pumpAndSettle();
@@ -3028,12 +3028,12 @@ void main() {
     await tester.ensureVisible(developerWebsite);
     await tester.tap(developerWebsite);
     await tester.pumpAndSettle();
-    expect(openedUrls, contains('https://www.cyberdesigntech.link/'));
+    expect(openedUrls, contains('https://callgate.cyberdesigntech.link/'));
     final helpFaq = find.text('Інструкція та часті запитання (FAQ)');
     await tester.ensureVisible(helpFaq);
     await tester.tap(helpFaq);
     await tester.pumpAndSettle();
-    expect(openedUrls, contains('https://www.cyberdesigntech.link/#faq'));
+    expect(openedUrls, contains('https://callgate.cyberdesigntech.link/#faq'));
     final github = find.text('Проєкт на GitHub');
     await tester.ensureVisible(github);
     await tester.tap(github);
@@ -3048,7 +3048,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       openedUrls,
-      contains('https://www.cyberdesigntech.link/privacy.html'),
+      contains('https://callgate.cyberdesigntech.link/privacy.html'),
     );
   });
 

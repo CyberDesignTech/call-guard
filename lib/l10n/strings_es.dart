@@ -114,7 +114,7 @@ const Map<String, String> stringsEs = {
   'durationDaysShort': 'd',
   'durationHoursShort': 'h',
   'durationMinutesShort': 'min',
-  'temporaryExpiresAt': '⏳ hasta {time}',
+  'temporaryExpiresAt': 'hasta {time}',
   'temporaryRuleMenu': 'Opciones de la regla temporal',
   'makePermanent': 'Hacer permanente',
   'allowed': 'Permitido',

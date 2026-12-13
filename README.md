@@ -5,8 +5,8 @@
 [![Latest release](https://img.shields.io/github/v/release/CyberDesignTech/call-guard?label=version)](https://github.com/CyberDesignTech/call-guard/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-- **Website:** [cyberdesigntech.link](https://www.cyberdesigntech.link)
-- **Privacy policy:** [CallGate Privacy Policy](https://www.cyberdesigntech.link/privacy.html)
+- **Website:** [callgate.cyberdesigntech.link](https://callgate.cyberdesigntech.link)
+- **Privacy policy:** [CallGate Privacy Policy](https://callgate.cyberdesigntech.link/privacy.html)
 - **Download:** [Latest GitHub release](https://github.com/CyberDesignTech/call-guard/releases/latest) · [CallGate-2.7.0.apk](release/CallGate-2.7.0.apk)
 
 ## Features
@@ -32,7 +32,7 @@
 
 Call screening and rule evaluation happen on your device. CallGate stores its settings, lists, and call history locally in SQLite and does not send them to a server. The Android app manifest and release APK do not request `android.permission.INTERNET`; downloading the app or visiting the website is handled by your browser.
 
-Android permissions such as contacts, call log, and Do Not Disturb access are optional and are used only for the features that need them. See the [Privacy Policy](https://www.cyberdesigntech.link/privacy.html) for details.
+Android permissions such as contacts, call log, and Do Not Disturb access are optional and are used only for the features that need them. See the [Privacy Policy](https://callgate.cyberdesigntech.link/privacy.html) for details.
 
 ## Build from source
 
