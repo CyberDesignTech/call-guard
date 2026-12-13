@@ -71,7 +71,11 @@ object CallGuardDatabase {
             null,
             SQLiteDatabase.OPEN_READWRITE,
         ).apply {
+            // Same journal mode as sqflite (WAL) so the UI writer and the
+            // screening reader do not block each other.
+            enableWriteAheadLogging()
             rawQuery("PRAGMA busy_timeout = ${DbContract.BUSY_TIMEOUT_MS}", null).use { }
+            ensureDeletedSeedTable(this)
             ensureRepeatColumns(this)
             ensureCallLogContactNameColumn(this)
             ensurePhoneRuleExpiresAtColumn(this)
@@ -273,6 +277,21 @@ object CallGuardDatabase {
         )
     }
 
+    /** Mirrors Flutter's `deleted_seed_operators` tombstone table (schema v9). */
+    private fun ensureDeletedSeedTable(database: SQLiteDatabase) {
+        database.execSQL(
+            "CREATE TABLE IF NOT EXISTS ${DbContract.DeletedSeedOperators.TABLE} (" +
+                "${DbContract.DeletedSeedOperators.OPERATOR_NAME} TEXT PRIMARY KEY)",
+        )
+    }
+
+    private fun isSeedDeleted(database: SQLiteDatabase, operatorName: String): Boolean =
+        database.rawQuery(
+            "SELECT 1 FROM ${DbContract.DeletedSeedOperators.TABLE} " +
+                "WHERE ${DbContract.DeletedSeedOperators.OPERATOR_NAME} = ? LIMIT 1",
+            arrayOf(operatorName),
+        ).use { it.moveToFirst() }
+
     private fun ensureFixedLineOperators(database: SQLiteDatabase) {
         val defaults = listOf(
             FixedLineOperator("UA", "@operatorUkrtelecom", "44"),
@@ -288,6 +307,7 @@ object CallGuardDatabase {
                 arrayOf(operator.countryIso),
             ).use { it.moveToFirst() }
             if (!countryExists) return@forEach
+            if (isSeedDeleted(database, operator.name)) return@forEach
             val exists = database.rawQuery(
                 "SELECT 1 FROM ${DbContract.OperatorRules.TABLE} " +
                     "WHERE ${DbContract.OperatorRules.OPERATOR_NAME} = ? LIMIT 1",
@@ -351,6 +371,7 @@ object CallGuardDatabase {
                 arrayOf(operator.countryIso),
             ).use { it.moveToFirst() }
             if (!countryExists) return@forEach
+            if (isSeedDeleted(database, operator.name)) return@forEach
             val operatorExists = database.rawQuery(
                 "SELECT 1 FROM ${DbContract.OperatorRules.TABLE} " +
                     "WHERE ${DbContract.OperatorRules.OPERATOR_NAME} = ? LIMIT 1",

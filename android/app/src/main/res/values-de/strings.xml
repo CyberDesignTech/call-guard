@@ -38,4 +38,21 @@
     <string name="status_action_disable_protection">Schutz ausschalten</string>
     <string name="status_action_enable_driving">Fahrmodus einschalten</string>
     <string name="status_action_disable_driving">Fahrmodus ausschalten</string>
+    <string name="widget_brand">CallGate</string>
+    <string name="widget_status_dot">●</string>
+    <string name="widget_status_normal">Normal</string>
+    <string name="widget_status_quiet">Ruhemodus</string>
+    <string name="widget_status_quiet_until">Ruhe bis %1$s</string>
+    <string name="widget_status_driving">Fahrmodus</string>
+    <string name="widget_status_whitelist">Nur Whitelist</string>
+    <string name="widget_status_schedule">Nach Zeitplan</string>
+    <string name="widget_action_quiet">Ruhe 1 Std.</string>
+    <string name="widget_action_driving">Fahren</string>
+    <string name="widget_action_whitelist">Whitelist</string>
+    <string name="widget_action_schedule">Zeitplan</string>
+    <string name="widget_action_normal">Ton</string>
+    <string name="widget_mode_on">%1$s, ein</string>
+    <string name="widget_mode_off">%1$s, aus</string>
+    <string name="widget_dnd_permission_hint">Erlaube CallGate in den Android-Einstellungen, „Bitte nicht stören“ zu verwalten.</string>
+    <string name="widget_action_failed">Der CallGate-Modus konnte nicht geändert werden. Öffne die App und versuche es erneut.</string>
 </resources>

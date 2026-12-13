@@ -490,6 +490,156 @@ class CallRuleEngineTest {
         }
     }
 
+    private fun openFixture(): Pair<android.content.Context, SQLiteDatabase> {
+        val context = RuntimeEnvironment.getApplication()
+        val databaseFile = context.getDatabasePath(DbContract.DATABASE_NAME)
+        databaseFile.parentFile?.mkdirs()
+        CallGuardDatabase.closeForTesting()
+        databaseFile.delete()
+        val fixture = SQLiteDatabase.openOrCreateDatabase(databaseFile, null)
+        createSchema(fixture)
+        return context to fixture
+    }
+
+    private fun SQLiteDatabase.addCountry(iso: String, dial: String, action: String) {
+        insertOrThrow(
+            DbContract.CountryRules.TABLE,
+            null,
+            ContentValues().apply {
+                put(DbContract.CountryRules.ISO_CODE, iso)
+                put(DbContract.CountryRules.DIAL_CODE, dial)
+                put("name_key", "country$iso")
+                putNull("custom_name")
+                put(DbContract.CountryRules.ACTION, action)
+                put(DbContract.CountryRules.AREA_CODES, "")
+            },
+        )
+    }
+
+    private fun SQLiteDatabase.addOperator(iso: String, name: String, prefixes: String, action: String) {
+        insertOrThrow(
+            DbContract.OperatorRules.TABLE,
+            null,
+            ContentValues().apply {
+                put(DbContract.OperatorRules.COUNTRY_ISO, iso)
+                put(DbContract.OperatorRules.OPERATOR_NAME, name)
+                put(DbContract.OperatorRules.PREFIXES, prefixes)
+                put(DbContract.OperatorRules.ACTION, action)
+            },
+        )
+    }
+
+    private val openSettings = mapOf(
+        DbContract.SettingKeys.PROTECTION_ENABLED to "true",
+        DbContract.SettingKeys.DRIVING_MODE to "false",
+        DbContract.SettingKeys.MANUAL_SILENCE_ENABLED to "false",
+        DbContract.SettingKeys.AUTOMATIC_SILENCE to "false",
+        DbContract.SettingKeys.BLOCK_HIDDEN to "false",
+        DbContract.SettingKeys.BLOCK_NON_CONTACTS to "false",
+        DbContract.SettingKeys.BLOCK_INTERNATIONAL to "false",
+    )
+
+    @Test
+    fun explicitPrefixRuleBeatsNeutralOperatorGroup() {
+        val (context, fixture) = openFixture()
+        try {
+            fixture.addCountry("UA", "+380", "neutral")
+            fixture.addOperator("UA", "@operatorLifecell", "63,73,93", "neutral")
+            // Added through "+ Add" with the country code already stripped (73).
+            fixture.addOperator("UA", "Custom 73", "73", "block")
+        } finally {
+            fixture.close()
+        }
+        try {
+            val engine = CallRuleEngine(context) { _, _ -> false }
+            val blocked = engine.evaluate("+380 73 555 01 02", openSettings)
+            assertFalse(blocked.allowed)
+            assertEquals("operator_block", blocked.reason)
+            assertTrue(engine.evaluate("+380 63 555 01 02", openSettings).allowed)
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun equalLengthPrefixPrefersBlockOverAllowAndNeutral() {
+        val (context, fixture) = openFixture()
+        try {
+            fixture.addCountry("UA", "+380", "neutral")
+            fixture.addOperator("UA", "@operatorLifecell", "73", "neutral")
+            fixture.addOperator("UA", "Allow 73", "73", "allow")
+            fixture.addOperator("UA", "Block 73", "73", "block")
+        } finally {
+            fixture.close()
+        }
+        try {
+            val engine = CallRuleEngine(context) { _, _ -> false }
+            assertEquals("operator_block", engine.evaluate("+380 73 555 01 02", openSettings).reason)
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun allowedCountryOutsideMainEightOverridesInternationalBlock() {
+        val (context, fixture) = openFixture()
+        try {
+            fixture.addCountry("UA", "+380", "neutral")
+            fixture.addCountry("JP", "+81", "allow")
+            fixture.addCountry("BR", "+55", "neutral")
+        } finally {
+            fixture.close()
+        }
+        try {
+            val engine = CallRuleEngine(context) { _, _ -> false }
+            val settings = openSettings +
+                (DbContract.SettingKeys.BLOCK_INTERNATIONAL to "true")
+            val japan = engine.evaluate("+81 90 1234 5678", settings)
+            assertTrue(japan.allowed)
+            assertEquals("country_allow", japan.reason)
+            val brazil = engine.evaluate("+55 11 91234 5678", settings)
+            assertFalse(brazil.allowed)
+            assertEquals("international_block", brazil.reason)
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
+    @Test
+    fun deletedSeedOperatorIsNotRestoredAndDatabaseUsesWal() {
+        val (context, fixture) = openFixture()
+        try {
+            fixture.addCountry("UA", "+380", "neutral")
+            fixture.execSQL(
+                "CREATE TABLE ${DbContract.DeletedSeedOperators.TABLE} (" +
+                    "${DbContract.DeletedSeedOperators.OPERATOR_NAME} TEXT PRIMARY KEY)",
+            )
+            fixture.execSQL(
+                "INSERT INTO ${DbContract.DeletedSeedOperators.TABLE} VALUES ('@operatorUkrtelecom')",
+            )
+        } finally {
+            fixture.close()
+        }
+        try {
+            CallGuardDatabase.withDatabase(context) { database ->
+                database.rawQuery("PRAGMA journal_mode", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals("wal", cursor.getString(0).lowercase())
+                }
+                database.rawQuery(
+                    "SELECT COUNT(*) FROM ${DbContract.OperatorRules.TABLE} " +
+                        "WHERE ${DbContract.OperatorRules.OPERATOR_NAME} = '@operatorUkrtelecom'",
+                    null,
+                ).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals(0, cursor.getInt(0))
+                }
+            }
+        } finally {
+            CallGuardDatabase.closeForTesting()
+        }
+    }
+
     private fun createSchema(database: SQLiteDatabase) {
         database.execSQL(
             "CREATE TABLE ${DbContract.PhoneRules.TABLE} (" +

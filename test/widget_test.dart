@@ -9,6 +9,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart' as ffi;
 import 'package:call_guard/data/database_helper.dart';
 import 'package:call_guard/data/world_countries.dart';
 import 'package:call_guard/main.dart';
+import 'package:call_guard/models/country_models.dart';
 import 'package:call_guard/l10n/app_strings.dart';
 import 'package:call_guard/l10n/strings_de.dart';
 import 'package:call_guard/l10n/strings_en.dart';
@@ -185,15 +186,17 @@ void main() {
   testWidgets('about dialog displays package version dynamically', (
     tester,
   ) async {
-    const packageChannel = MethodChannel('dev.fluttercommunity.plus/package_info');
+    const packageChannel = MethodChannel(
+      'dev.fluttercommunity.plus/package_info',
+    );
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(packageChannel, (call) async {
           expect(call.method, 'getAll');
           return <String, dynamic>{
             'appName': 'Call Gate',
             'packageName': 'com.wepr.callguard',
-            'version': '2.6.2',
-            'buildNumber': '39',
+            'version': '2.6.3',
+            'buildNumber': '40',
             'buildSignature': '',
             'installerStore': null,
           };
@@ -217,7 +220,7 @@ void main() {
     );
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
-    expect(find.text('Версія  v2.6.2'), findsOneWidget);
+    expect(find.text('Версія  v2.6.3'), findsOneWidget);
   });
 
   test(
@@ -1139,8 +1142,8 @@ void main() {
         return <String, dynamic>{
           'appName': 'Call Gate',
           'packageName': 'com.wepr.callguard',
-          'version': '2.6.2',
-          'buildNumber': '39',
+          'version': '2.6.3',
+          'buildNumber': '40',
           'buildSignature': '',
           'installerStore': null,
         };
@@ -3006,7 +3009,7 @@ void main() {
     await tester.tap(aboutMenuItem);
     await tester.pumpAndSettle();
     expect(find.text('Call Gate'), findsOneWidget);
-    expect(find.textContaining('v2.6.2'), findsOneWidget);
+    expect(find.textContaining('v2.6.3'), findsOneWidget);
     expect(find.text('© 2026 CyberDesignTech Dev'), findsOneWidget);
     expect(
       find.textContaining('CyberDesignTech Dev із фокусом'),
@@ -3303,8 +3306,11 @@ void main() {
 
     await tester.enterText(find.byType(TextField), 'Італія');
     await tester.pumpAndSettle();
-    expect(find.byType(Switch), findsOneWidget);
-    await tester.tap(find.byType(Switch));
+    expect(find.byType(Switch), findsNothing);
+    await tester.tap(find.byType(PopupMenuButton<RuleState>).last);
+    await tester.pumpAndSettle();
+    expect(find.byType(PopupMenuItem<RuleState>), findsNWidgets(3));
+    await tester.tap(find.text('Блокувати всю країну'));
     await tester.pumpAndSettle();
 
     expect(find.text('АКТИВНІ ФІЛЬТРИ КРАЇН'), findsOneWidget);
@@ -3344,8 +3350,17 @@ void main() {
       final auAll = find.byKey(const Key('world-country-AU-all'));
       final auActive = find.byKey(const Key('world-country-AU-active'));
       final atAll = find.byKey(const Key('world-country-AT-all'));
-      Finder switchIn(Finder row) =>
-          find.descendant(of: row, matching: find.byType(Switch));
+      Future<void> choose(Finder row, String label) async {
+        await tester.tap(
+          find.descendant(
+            of: row,
+            matching: find.byType(PopupMenuButton<RuleState>),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
 
       // Normal mode: Australia appears only in «Усі країни світу».
       expect(find.text('АКТИВНІ ФІЛЬТРИ КРАЇН'), findsNothing);
@@ -3354,8 +3369,7 @@ void main() {
       expect(auActive, findsNothing);
 
       // Enabling it moves it to «Активні фільтри країн».
-      await tester.tap(switchIn(auAll));
-      await tester.pumpAndSettle();
+      await choose(auAll, 'Блокувати всю країну');
       await waitForDatabase(tester);
       await tester.scrollUntilVisible(
         find.text('АКТИВНІ ФІЛЬТРИ КРАЇН'),
@@ -3373,8 +3387,7 @@ void main() {
 
       // Disabling it in the active section returns it to the general list.
       await tester.scrollUntilVisible(auActive, -300, scrollable: scrollable);
-      await tester.tap(switchIn(auActive));
-      await tester.pumpAndSettle();
+      await choose(auActive, 'За замовчуванням');
       await waitForDatabase(tester);
       expect(find.text('АКТИВНІ ФІЛЬТРИ КРАЇН'), findsNothing);
       await tester.scrollUntilVisible(auAll, 300, scrollable: scrollable);
@@ -3392,15 +3405,13 @@ void main() {
       expect(auAll, findsOneWidget);
       expect(auActive, findsNothing);
 
-      await tester.tap(switchIn(auAll));
-      await tester.pumpAndSettle();
+      await choose(auAll, 'Дозволити всю країну');
       await waitForDatabase(tester);
       expect(auActive, findsOneWidget);
       expect(auAll, findsNothing);
       expect(find.text('УСІ КРАЇНИ СВІТУ'), findsNothing);
 
-      await tester.tap(switchIn(auActive));
-      await tester.pumpAndSettle();
+      await choose(auActive, 'За замовчуванням');
       await waitForDatabase(tester);
       expect(auAll, findsOneWidget);
       expect(auActive, findsNothing);

@@ -39,7 +39,26 @@ android {
 
     signingConfigs {
         create("release") {
-            if (keystorePropertiesFile.exists()) {
+            if (!keystorePropertiesFile.exists()) {
+                // Fail only when a release artifact is actually requested so that
+                // debug builds and unit tests keep working without a keystore.
+                gradle.taskGraph.whenReady {
+                    val releaseRequested = allTasks.any { task ->
+                        task.name.contains("Release", ignoreCase = true) &&
+                            (task.name.startsWith("assemble") ||
+                                task.name.startsWith("bundle") ||
+                                task.name.startsWith("package") ||
+                                task.name.startsWith("sign") ||
+                                task.name.startsWith("validateSigning"))
+                    }
+                    if (releaseRequested) {
+                        error(
+                            "Release signing is not configured: android/key.properties " +
+                                "is missing. Refusing to sign a release build with the debug key.",
+                        )
+                    }
+                }
+            } else {
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                     ?: error("Missing keyAlias in android/key.properties")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
@@ -62,9 +81,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName(
-                if (keystorePropertiesFile.exists()) "release" else "debug",
-            )
+            // Never fall back to the debug key for a release build: Google Play
+            // rejects it and it would silently ship an unusable artifact.
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

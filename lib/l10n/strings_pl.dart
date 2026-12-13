@@ -195,6 +195,8 @@ const Map<String, String> stringsPl = {
   'operatorNameField': 'Nazwa operatora',
   'prefixesField': 'Prefiksy sieci (NDC)',
   'prefixesHint': '67, 68, 96',
+  'prefixesInvalid': 'Wpisz tylko cyfry prefiksu, np. 73 lub +380 73',
+  'prefixesDuplicate': 'Prefiksy nie mogą się powtarzać',
   'operatorActionField': 'Działanie',
   'scheduleEyebrow': 'CZAS NA SPOKÓJ',
   'scheduleSubtitle': 'Ustaw wcześniej godziny i dni ciszy.',

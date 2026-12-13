@@ -47,6 +47,9 @@ class DatabaseHelper {
   static const settingTermsAcceptedV1 = 'terms_accepted_v1';
   static const callLogRetentionLimit = 500;
 
+  /// Keep equal to `DbContract.BUSY_TIMEOUT_MS` on the Kotlin side.
+  static const busyTimeoutMs = 3000;
+
   static const _callbackSettingDefaults = <String, String>{
     'answering_auto_remind': 'false',
     'answering_auto_remind_minutes': '30',
@@ -86,8 +89,14 @@ class DatabaseHelper {
         _databasePath ?? path.join(await getDatabasesPath(), 'call_guard.db');
     final database = await openDatabase(
       databasePath,
-      version: 8,
-      onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
+      version: 9,
+      onConfigure: (db) async {
+        await db.execute('PRAGMA foreign_keys = ON');
+        // WAL lets the native CallScreeningService read while the UI writes;
+        // both PRAGMAs return a row, so they must go through rawQuery.
+        await db.rawQuery('PRAGMA journal_mode=WAL');
+        await db.rawQuery('PRAGMA busy_timeout=$busyTimeoutMs');
+      },
       onCreate: _createSchema,
       onUpgrade: (db, oldVersion, newVersion) async {
         await _ensureReminderRepeatColumns(db);
@@ -99,6 +108,7 @@ class DatabaseHelper {
         await _createIndexes(db);
         await _ensureCallbackSettings(db);
         await _ensureWorldCountries(db);
+        await _ensureDeletedSeedTable(db);
         await _ensureOperatorCatalog(db);
         await _createIndexes(db);
       },
@@ -112,6 +122,7 @@ class DatabaseHelper {
         await _ensureCallbackSettings(db);
         await _normalizeLegacyCallLogReasons(db);
         await _ensureWorldCountries(db);
+        await _ensureDeletedSeedTable(db);
         await _ensureOperatorCatalog(db);
       },
     );
@@ -184,6 +195,7 @@ class DatabaseHelper {
         timestamp INTEGER NOT NULL
       )
     ''');
+    await _ensureDeletedSeedTable(db);
     await _createIndexes(db);
 
     final settings = <String, String>{
@@ -451,6 +463,13 @@ class DatabaseHelper {
     );
   }
 
+  /// Remembers seed operators the user deleted so catalog top-ups (Dart and
+  /// `CallGuardDatabase.kt`) never resurrect them.
+  Future<void> _ensureDeletedSeedTable(DatabaseExecutor db) => db.execute(
+    'CREATE TABLE IF NOT EXISTS deleted_seed_operators ('
+    'operator_name TEXT PRIMARY KEY)',
+  );
+
   /// Seeds every missing detailed operator without overwriting saved actions.
   Future<void> _ensureOperatorCatalog(DatabaseExecutor db) async {
     final tables = (await db.rawQuery(
@@ -468,9 +487,15 @@ class DatabaseHelper {
       'country_rules',
       columns: ['iso_code'],
     )).map((row) => row['iso_code'] as String).toSet();
+    final deleted = (await db.query(
+      'deleted_seed_operators',
+      columns: ['operator_name'],
+    )).map((row) => row['operator_name'] as String).toSet();
     for (final seed in _operatorSeeds) {
       final storedName = '@${seed.$2}';
-      if (existing.contains(storedName) || !countries.contains(seed.$1)) {
+      if (existing.contains(storedName) ||
+          deleted.contains(storedName) ||
+          !countries.contains(seed.$1)) {
         continue;
       }
       await db.insert('operator_rules', {
@@ -697,11 +722,28 @@ class DatabaseHelper {
         whereArgs: [id],
       );
 
-  Future<int> deleteOperator(int id) async => (await _database).delete(
-    'operator_rules',
-    where: 'id = ?',
-    whereArgs: [id],
-  );
+  /// Deletes an operator; a deleted catalog seed (`@name`) is remembered in
+  /// `deleted_seed_operators` so it is not restored on the next open.
+  Future<int> deleteOperator(int id) async {
+    final db = await _database;
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'operator_rules',
+        columns: ['operator_name'],
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      for (final row in rows) {
+        final name = row['operator_name'] as String;
+        if (name.startsWith('@')) {
+          await txn.insert('deleted_seed_operators', {
+            'operator_name': name,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      }
+      return txn.delete('operator_rules', where: 'id = ?', whereArgs: [id]);
+    });
+  }
 
   Future<List<Map<String, Object?>>> getReminders() async =>
       (await _database).query('call_reminders', orderBy: 'remind_at');

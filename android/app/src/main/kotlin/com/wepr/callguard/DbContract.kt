@@ -39,6 +39,11 @@ object DbContract {
         const val ACTION = "action"
     }
 
+    object DeletedSeedOperators {
+        const val TABLE = "deleted_seed_operators"
+        const val OPERATOR_NAME = "operator_name"
+    }
+
     object CallReminders {
         const val TABLE = "call_reminders"
         const val ID = "id"

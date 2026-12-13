@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../data/country_text_utils.dart';
 import '../data/database_helper.dart';
 import '../data/world_countries.dart';
 import '../l10n/app_strings.dart';
@@ -70,6 +71,7 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
   String _query = '';
   final _searchController = TextEditingController();
   List<CountryEntry> _countries = [];
+  Map<String, Map<String, RuleState>> _prefixRules = {};
   bool _loadingCountries = true;
 
   @override
@@ -112,9 +114,16 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
         ),
       );
     }
+    // Individual prefix rules grouped per country by normalized prefix, so
+    // each operator chip can show the effective status of its own prefix.
+    final prefixRules = <String, Map<String, RuleState>>{
+      for (final entry in operatorsByCountry.entries)
+        entry.key: groupPrefixRules(entry.value),
+    };
     if (!mounted) return;
     setState(() {
       _countries = countries;
+      _prefixRules = prefixRules;
       _loadingCountries = false;
     });
   }
@@ -253,8 +262,15 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
     }
     final nameController = TextEditingController();
     final prefixesController = TextEditingController();
-    var countryIso = _countries.first.isoCode;
+    final sortedCountries = _sortedAllCountries('');
+    var countryIso = sortedCountries
+        .firstWhere(
+          (country) => country.isoCode == _detailedCountryOrder.first,
+          orElse: () => sortedCountries.first,
+        )
+        .isoCode;
     var action = RuleState.neutral;
+    String? prefixError;
 
     final draft = await showDialog<_OperatorDraft>(
       context: context,
@@ -269,27 +285,33 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  initialValue: countryIso,
-                  decoration: InputDecoration(
-                    labelText: widget.strings.call('operatorCountryField'),
-                  ),
-                  items: _countries
-                      .map(
-                        (country) => DropdownMenuItem(
-                          value: country.isoCode,
-                          child: Text(
-                            '${country.flag} ${_countryName(country)} ${country.code}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) {
-                    if (value != null) setDialogState(() => countryIso = value);
+                InkWell(
+                  key: const Key('add-operator-country-field'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () async {
+                    final picked = await _pickCountry(context, countryIso);
+                    if (picked != null) {
+                      setDialogState(() {
+                        countryIso = picked;
+                        prefixError = null;
+                      });
+                    }
                   },
+                  child: InputDecorator(
+                    decoration: InputDecoration(
+                      labelText: widget.strings.call('operatorCountryField'),
+                      suffixIcon: const Icon(Icons.search_rounded),
+                    ),
+                    child: Text(
+                      _countryLabel(
+                        _countries.firstWhere(
+                          (country) => country.isoCode == countryIso,
+                        ),
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
@@ -301,11 +323,19 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
                 ),
                 const SizedBox(height: 12),
                 TextField(
+                  key: const Key('add-operator-prefixes-field'),
                   controller: prefixesController,
+                  keyboardType: TextInputType.phone,
+                  onChanged: (_) {
+                    if (prefixError != null) {
+                      setDialogState(() => prefixError = null);
+                    }
+                  },
                   decoration: InputDecoration(
                     labelText: widget.strings.call('prefixesField'),
                     hintText: widget.strings.call('prefixesHint'),
-                    prefixIcon: Icon(Icons.numbers_rounded),
+                    prefixIcon: const Icon(Icons.numbers_rounded),
+                    errorText: prefixError,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -338,12 +368,25 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
             FilledButton(
               onPressed: () {
                 final name = nameController.text.trim();
-                final prefixes = prefixesController.text
-                    .split(',')
-                    .map((prefix) => prefix.trim())
-                    .where((prefix) => prefix.isNotEmpty)
-                    .toList();
-                if (name.isEmpty || prefixes.isEmpty) return;
+                final country = _countries.firstWhere(
+                  (entry) => entry.isoCode == countryIso,
+                );
+                final parsed = parsePrefixList(
+                  prefixesController.text,
+                  country.code,
+                );
+                if (!parsed.isValid) {
+                  setDialogState(
+                    () => prefixError = widget.strings.call(
+                      parsed.error == PrefixParseError.duplicate
+                          ? 'prefixesDuplicate'
+                          : 'prefixesInvalid',
+                    ),
+                  );
+                  return;
+                }
+                final prefixes = parsed.prefixes;
+                if (name.isEmpty) return;
                 Navigator.pop(
                   dialogContext,
                   _OperatorDraft(
@@ -378,6 +421,69 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
     }
   }
 
+  String _countryLabel(CountryEntry country) =>
+      '${country.flag} ${_countryName(country)} ${country.code}';
+
+  /// Searchable, alphabetically sorted country chooser for the add dialog.
+  Future<String?> _pickCountry(BuildContext context, String selectedIso) {
+    var query = '';
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) {
+          final options = _sortedAllCountries(query.trim());
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(context).size.height * 0.75,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    child: TextField(
+                      key: const Key('country-picker-search'),
+                      autofocus: true,
+                      onChanged: (value) => setSheetState(() => query = value),
+                      decoration: InputDecoration(
+                        hintText: widget.strings.call('countrySearchHint'),
+                        prefixIcon: const Icon(Icons.search_rounded),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: options.isEmpty
+                        ? Center(
+                            child: Text(widget.strings.call('searchEmpty')),
+                          )
+                        : ListView.builder(
+                            itemCount: options.length,
+                            itemBuilder: (context, index) {
+                              final country = options[index];
+                              return ListTile(
+                                key: Key('country-picker-${country.isoCode}'),
+                                selected: country.isoCode == selectedIso,
+                                title: Text(
+                                  _countryLabel(country),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                onTap: () => Navigator.pop(
+                                  sheetContext,
+                                  country.isoCode,
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   bool _isDetailed(CountryEntry country) =>
       _detailedCountryOrder.contains(country.isoCode) ||
       !_worldByIso.containsKey(country.isoCode);
@@ -405,8 +511,21 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
     );
   }
 
-  int _compareNames(CountryEntry a, CountryEntry b) =>
-      _countryName(a).toLowerCase().compareTo(_countryName(b).toLowerCase());
+  /// Alphabetical order for the active language (Ukrainian alphabet for `uk`,
+  /// diacritic-folded Latin for en/pl/de/es/fr).
+  int _compareNames(CountryEntry a, CountryEntry b) => compareLocalizedNames(
+    _countryName(a),
+    _countryName(b),
+    widget.strings.language.locale.languageCode,
+  );
+
+  List<CountryEntry> _sortedAllCountries(String query) {
+    final all = _countries
+        .where((country) => _matchesCountry(country, query))
+        .toList();
+    all.sort(_compareNames);
+    return all;
+  }
 
   List<CountryEntry> _sortedDetailed(String query) {
     final detailed = _countries
@@ -531,7 +650,6 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
   }
 
   Widget _worldCountryRow(CountryEntry country, {required bool activeFilter}) {
-    final blocked = country.action == RuleState.blocked;
     return Padding(
       key: Key(
         'world-country-${country.isoCode}-${activeFilter ? 'active' : 'all'}',
@@ -566,23 +684,57 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
                 ),
               ),
               const SizedBox(width: 8),
-              Tag(
-                label: _countryActionShort(country.action),
-                color: _ruleColor(country.action),
-                background: AppPalette.accentSurface(
-                  _ruleColor(country.action),
-                ),
-              ),
-              Switch(
-                value: blocked,
-                onChanged: (value) => _setCountryAction(
-                  country,
-                  value ? RuleState.blocked : RuleState.neutral,
-                ),
+              _ruleMenu(
+                state: country.action,
+                country: true,
+                onSelected: (value) => _setCountryAction(country, value),
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// Prefix chip; an explicit blocked/allowed rule for this very prefix
+  /// (even one stored in another operator row) tints it red/green with an icon.
+  Widget _prefixChip(CountryEntry country, String prefix) {
+    final normalized = prefix.replaceAll(RegExp(r'\D'), '');
+    final state =
+        _prefixRules[country.isoCode]?[normalized] ?? RuleState.neutral;
+    final explicit = state != RuleState.neutral;
+    final color = explicit
+        ? _ruleColor(state)
+        : AppPalette.accent(AppPalette.blue);
+    return Container(
+      key: Key('prefix-chip-${country.isoCode}-$normalized-${state.name}'),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: explicit ? AppPalette.accentSurface(color) : AppPalette.bluePale,
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (explicit) ...[
+            Icon(
+              state == RuleState.blocked
+                  ? Icons.block_rounded
+                  : Icons.check_circle_outline_rounded,
+              size: 10,
+              color: color,
+            ),
+            const SizedBox(width: 3),
+          ],
+          Text(
+            '${country.code} $prefix',
+            style: TextStyle(
+              color: color,
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -624,26 +776,7 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
                     spacing: 4,
                     runSpacing: 4,
                     children: operator.prefixes
-                        .map(
-                          (prefix) => Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppPalette.bluePale,
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: Text(
-                              '${country.code} $prefix',
-                              style: TextStyle(
-                                color: AppPalette.accent(AppPalette.blue),
-                                fontSize: 9,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        )
+                        .map((prefix) => _prefixChip(country, prefix))
                         .toList(),
                   ),
                 ],
@@ -665,10 +798,10 @@ class CountryOperatorsPageState extends State<CountryOperatorsPage> {
     final detailed = _sortedDetailed(query);
     final world = _sortedWorld(query);
     final activeFilters = world
-        .where((country) => country.action == RuleState.blocked)
+        .where((country) => country.action != RuleState.neutral)
         .toList();
     final availableWorld = world
-        .where((country) => country.action != RuleState.blocked)
+        .where((country) => country.action == RuleState.neutral)
         .toList();
     final items = <_ListItem>[];
     if (detailed.isNotEmpty) {

@@ -366,4 +366,53 @@ void main() {
       'default_allow',
     );
   });
+
+  test('explicit 73 block beats the neutral lifecell group', () async {
+    await database.setSetting('block_international', false);
+    await database.insertOperator(
+      countryIso: 'UA',
+      name: 'Custom 73',
+      prefixes: const ['73'],
+      action: 'block',
+    );
+    final simulator = CallRuleSimulator(database);
+    expect(
+      (await simulator.evaluate('+380 73 555 01 02')).reason,
+      'operator_block',
+    );
+    expect(
+      (await simulator.evaluate('+380 63 555 01 02')).reason,
+      'default_allow',
+    );
+  });
+
+  test('equal prefix length resolves block > allow > neutral', () async {
+    await database.setSetting('block_international', false);
+    for (final action in ['allow', 'block']) {
+      await database.insertOperator(
+        countryIso: 'UA',
+        name: 'Rule $action',
+        prefixes: const ['73'],
+        action: action,
+      );
+    }
+    final verdict = await CallRuleSimulator(database)
+        .evaluate('+380 73 555 01 02');
+    expect(verdict.reason, 'operator_block');
+  });
+
+  test('allowed country outside the main eight passes the international '
+      'block', () async {
+    await database.setSetting('block_international', true);
+    await database.updateCountryAction('JP', 'allow');
+    final simulator = CallRuleSimulator(database);
+    expect(
+      (await simulator.evaluate('+81 90 1234 5678')).reason,
+      'country_allow',
+    );
+    expect(
+      (await simulator.evaluate('+55 11 91234 5678')).reason,
+      'international_block',
+    );
+  });
 }

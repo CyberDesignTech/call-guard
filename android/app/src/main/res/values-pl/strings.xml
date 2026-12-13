@@ -38,4 +38,21 @@
     <string name="status_action_disable_protection">Wyłącz ochronę</string>
     <string name="status_action_enable_driving">Włącz tryb jazdy</string>
     <string name="status_action_disable_driving">Wyłącz tryb jazdy</string>
+    <string name="widget_brand">CallGate</string>
+    <string name="widget_status_dot">●</string>
+    <string name="widget_status_normal">Zwykły</string>
+    <string name="widget_status_quiet">Tryb ciszy</string>
+    <string name="widget_status_quiet_until">Cisza do %1$s</string>
+    <string name="widget_status_driving">Tryb jazdy</string>
+    <string name="widget_status_whitelist">Biała lista</string>
+    <string name="widget_status_schedule">Wg harmonogramu</string>
+    <string name="widget_action_quiet">Cisza 1 godz.</string>
+    <string name="widget_action_driving">Jazda</string>
+    <string name="widget_action_whitelist">Biała lista</string>
+    <string name="widget_action_schedule">Harmonogram</string>
+    <string name="widget_action_normal">Dźwięk</string>
+    <string name="widget_mode_on">%1$s, włączony</string>
+    <string name="widget_mode_off">%1$s, wyłączony</string>
+    <string name="widget_dnd_permission_hint">Zezwól CallGate na zarządzanie trybem „Nie przeszkadzać” w ustawieniach Androida.</string>
+    <string name="widget_action_failed">Nie udało się zmienić trybu CallGate. Otwórz aplikację i spróbuj ponownie.</string>
 </resources>

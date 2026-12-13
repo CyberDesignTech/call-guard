@@ -198,6 +198,8 @@ const Map<String, String> stringsUk = {
   'operatorNameField': 'Назва оператора',
   'prefixesField': 'Мережеві префікси (NDC)',
   'prefixesHint': '67, 68, 96',
+  'prefixesInvalid': 'Вкажіть лише цифри префікса, наприклад 73 або +380 73',
+  'prefixesDuplicate': 'Префікси не повинні повторюватися',
   'operatorActionField': 'Дія',
   'scheduleEyebrow': 'Час для спокою',
   'scheduleSubtitle': 'Задайте години та дні тиші наперед.',

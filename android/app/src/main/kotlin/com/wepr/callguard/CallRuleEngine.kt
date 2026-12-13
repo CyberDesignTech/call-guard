@@ -325,8 +325,23 @@ class CallRuleEngine(
                     .forEach { matching.add(it to action) }
             }
         }
-        return matching.maxByOrNull { it.first.length }?.second
+        return pickOperatorAction(matching)
     }
+
+    /**
+     * Neutral operator rows never take part in the match, so a neutral group
+     * (for example lifecell 63,73,93) cannot shadow an explicit rule for one of
+     * its prefixes. The longest prefix wins; on equal length block > allow.
+     */
+    private fun pickOperatorAction(matching: List<Pair<String, String>>): String? =
+        matching
+            .filter { it.second == ACTION_BLOCK || it.second == ACTION_ALLOW }
+            .maxWithOrNull(
+                compareBy<Pair<String, String>>(
+                    { it.first.length },
+                    { if (it.second == ACTION_BLOCK) 1 else 0 },
+                ),
+            )?.second
 
     private fun matchesPhoneRule(
         database: SQLiteDatabase,
@@ -416,10 +431,16 @@ class CallRuleEngine(
 
         if (matchedCountry != null) {
             val nationalDigits = phoneDigits.drop(matchedCountry.dialDigits.length)
-            if (findOperatorAction(database, matchedCountry.isoCode, nationalDigits) == ACTION_BLOCK) {
-                return true
+            // Mirrors evaluate(): an operator/country decision is final and
+            // precedes the international block.
+            when (findOperatorAction(database, matchedCountry.isoCode, nationalDigits)) {
+                ACTION_BLOCK -> return true
+                ACTION_ALLOW -> return false
             }
-            if (matchedCountry.action == ACTION_BLOCK) return true
+            when (matchedCountry.action) {
+                ACTION_BLOCK -> return true
+                ACTION_ALLOW -> return false
+            }
         }
 
         return settings.bool(DbContract.SettingKeys.BLOCK_INTERNATIONAL, false) &&

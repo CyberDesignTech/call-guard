@@ -38,4 +38,21 @@
     <string name="status_action_disable_protection">Désactiver la protection</string>
     <string name="status_action_enable_driving">Activer le mode conduite</string>
     <string name="status_action_disable_driving">Désactiver le mode conduite</string>
+    <string name="widget_brand">CallGate</string>
+    <string name="widget_status_dot">●</string>
+    <string name="widget_status_normal">Normal</string>
+    <string name="widget_status_quiet">Mode silence</string>
+    <string name="widget_status_quiet_until">Silence jusqu’à %1$s</string>
+    <string name="widget_status_driving">Mode conduite</string>
+    <string name="widget_status_whitelist">Liste blanche seule</string>
+    <string name="widget_status_schedule">Selon l’horaire</string>
+    <string name="widget_action_quiet">Silence 1 h</string>
+    <string name="widget_action_driving">Conduite</string>
+    <string name="widget_action_whitelist">Liste blanche</string>
+    <string name="widget_action_schedule">Horaire</string>
+    <string name="widget_action_normal">Son</string>
+    <string name="widget_mode_on">%1$s, activé</string>
+    <string name="widget_mode_off">%1$s, désactivé</string>
+    <string name="widget_dnd_permission_hint">Autorisez CallGate à gérer Ne pas déranger dans les paramètres Android.</string>
+    <string name="widget_action_failed">Impossible de changer le mode CallGate. Ouvrez l’application et réessayez.</string>
 </resources>

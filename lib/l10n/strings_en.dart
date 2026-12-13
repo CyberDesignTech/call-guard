@@ -196,6 +196,8 @@ const Map<String, String> stringsEn = {
   'operatorNameField': 'Operator name',
   'prefixesField': 'Network prefixes (NDC)',
   'prefixesHint': '67, 68, 96',
+  'prefixesInvalid': 'Enter digits only, for example 73 or +380 73',
+  'prefixesDuplicate': 'Prefixes must not repeat',
   'operatorActionField': 'Action',
   'scheduleEyebrow': 'TIME TO UNWIND',
   'scheduleSubtitle': 'Set the quiet hours and days in advance.',

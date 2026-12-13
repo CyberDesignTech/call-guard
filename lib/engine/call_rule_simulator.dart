@@ -124,24 +124,9 @@ class CallRuleSimulator {
       final isoCode = country['iso_code'] as String? ?? '';
       final dialCode = _digits(country['dial_code'] as String? ?? '');
       final nationalDigits = digits.substring(dialCode.length);
-      final operators = await database.getOperators(isoCode);
-      final matchingOperator = <(String, String)>[
-        for (final operator in operators)
-          for (final prefix in (operator['prefixes'] as String? ?? '').split(
-            ',',
-          ))
-            if (_digits(prefix).isNotEmpty &&
-                nationalDigits.startsWith(_digits(prefix)))
-              (_digits(prefix), operator['action'] as String? ?? 'neutral'),
-      ]..sort((a, b) => b.$1.length.compareTo(a.$1.length));
-      if (matchingOperator.isNotEmpty) {
-        if (matchingOperator.first.$2 == 'block') {
-          return verdict(false, 'operator_block');
-        }
-        if (matchingOperator.first.$2 == 'allow') {
-          return verdict(true, 'operator_allow');
-        }
-      }
+      final operatorAction = await _operatorAction(isoCode, nationalDigits);
+      if (operatorAction == 'block') return verdict(false, 'operator_block');
+      if (operatorAction == 'allow') return verdict(true, 'operator_allow');
       final countryAction = country['action'] as String? ?? 'neutral';
       if (countryAction == 'block') return verdict(false, 'country_block');
       if (countryAction == 'allow') return verdict(true, 'country_allow');
@@ -174,26 +159,46 @@ class CallRuleSimulator {
       final isoCode = country['iso_code'] as String? ?? '';
       final dialCode = _digits(country['dial_code'] as String? ?? '');
       final nationalDigits = canonical.substring(dialCode.length);
-      final operators = await database.getOperators(isoCode);
-      final matchingOperator = <(String, String)>[
-        for (final operator in operators)
-          for (final prefix in (operator['prefixes'] as String? ?? '').split(
-            ',',
-          ))
-            if (_digits(prefix).isNotEmpty &&
-                nationalDigits.startsWith(_digits(prefix)))
-              (_digits(prefix), operator['action'] as String? ?? 'neutral'),
-      ]..sort((a, b) => b.$1.length.compareTo(a.$1.length));
-      if (matchingOperator.isNotEmpty && matchingOperator.first.$2 == 'block') {
-        return true;
-      }
-      if ((country['action'] as String? ?? 'neutral') == 'block') return true;
+      final operatorAction = await _operatorAction(isoCode, nationalDigits);
+      if (operatorAction == 'block') return true;
+      if (operatorAction == 'allow') return false;
+      final countryAction = country['action'] as String? ?? 'neutral';
+      if (countryAction == 'block') return true;
+      if (countryAction == 'allow') return false;
       if (_bool(settings, 'block_international', false) &&
           _isInternational(rawPhone, country, countries)) {
         return true;
       }
     }
     return false;
+  }
+
+  /// Resolves the operator-level action for a national number.
+  ///
+  /// Mirrors `CallRuleEngine.pickOperatorAction`: neutral rows never take part
+  /// in the match, the longest prefix wins, and on equal length block > allow.
+  Future<String?> _operatorAction(String isoCode, String nationalDigits) async {
+    if (nationalDigits.isEmpty) return null;
+    String? bestAction;
+    var bestLength = 0;
+    for (final operator in await database.getOperators(isoCode)) {
+      final action = (operator['action'] as String? ?? 'neutral').toLowerCase();
+      if (action != 'block' && action != 'allow') continue;
+      for (final raw in (operator['prefixes'] as String? ?? '').split(',')) {
+        final prefix = _digits(raw);
+        if (prefix.isEmpty || !nationalDigits.startsWith(prefix)) continue;
+        final better =
+            prefix.length > bestLength ||
+            (prefix.length == bestLength &&
+                action == 'block' &&
+                bestAction != 'block');
+        if (better) {
+          bestLength = prefix.length;
+          bestAction = action;
+        }
+      }
+    }
+    return bestAction;
   }
 
   Future<bool> _hasRecentRejectedSilenceCalls(
@@ -306,6 +311,7 @@ class CallRuleSimulator {
     return false;
   }
 
+  /// Mirrors `CallRuleEngine.isInternational` for an already matched country.
   bool _isInternational(
     String rawPhone,
     Map<String, Object?> country,
@@ -313,26 +319,37 @@ class CallRuleSimulator {
   ) {
     final rawDigits = _digits(rawPhone);
     final explicitInternational =
-        rawPhone.startsWith('+') || rawDigits.startsWith('00');
-    if (!explicitInternational) return false;
+        rawPhone.trim().startsWith('+') || rawDigits.startsWith('00');
     final locale = Platform.localeName;
     final homeIso = locale.contains('_') ? locale.split('_').last : '';
-    final homeDialCode = countries
-        .where(
-          (row) =>
-              (row['iso_code'] as String? ?? '').toUpperCase() ==
-              homeIso.toUpperCase(),
-        )
-        .map((row) => _digits(row['dial_code'] as String? ?? ''))
-        .firstOrNull;
+    final homeDialCode = homeIso.isEmpty
+        ? null
+        : countries
+              .where(
+                (row) =>
+                    (row['iso_code'] as String? ?? '').toUpperCase() ==
+                    homeIso.toUpperCase(),
+              )
+              .map((row) => _digits(row['dial_code'] as String? ?? ''))
+              .firstOrNull;
     final matchedDial = _digits(country['dial_code'] as String? ?? '');
-    return homeDialCode == null || matchedDial != homeDialCode;
+    if (homeDialCode != null) return matchedDial != homeDialCode;
+    return explicitInternational;
   }
 
+  /// Mirrors `CallRuleEngine.samePhone`: exact canonical digits first, then a
+  /// loose comparison like Android's `PhoneNumberUtils.compare` (one number is
+  /// the trailing part of the other with at least seven shared digits).
   bool _samePhone(String raw, String canonical, String stored) {
     final incoming = canonical.isNotEmpty ? canonical : _digits(raw);
-    final saved = _digits(stored);
-    return incoming.isNotEmpty && incoming == saved;
+    final saved = _canonical(stored);
+    if (incoming.isNotEmpty && incoming == saved) return true;
+    final first = _digits(canonical.isNotEmpty ? canonical : raw);
+    final second = _digits(stored);
+    if (first.isEmpty || second.isEmpty) return false;
+    final shorter = first.length <= second.length ? first : second;
+    final longer = first.length <= second.length ? second : first;
+    return shorter.length >= 7 && longer.endsWith(shorter);
   }
 
   bool _isHidden(String number) =>
