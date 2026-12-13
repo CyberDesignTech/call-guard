@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../l10n/app_strings.dart';
 import '../theme/app_palette.dart';
 import 'common/icon_box.dart';
+import 'onboarding_guide.dart';
 import 'support_project_dialog.dart';
 import 'terms_welcome_dialog.dart';
 
@@ -15,6 +16,9 @@ class ProfileSettingsSheet extends StatefulWidget {
     required this.strings,
     required this.onLanguageChanged,
     required this.onThemeModeChanged,
+    this.confirmExitEnabled = true,
+    this.onConfirmExitChanged,
+    this.onShowOnboarding,
   });
 
   final AppLanguage language;
@@ -22,6 +26,11 @@ class ProfileSettingsSheet extends StatefulWidget {
   final AppStrings strings;
   final ValueChanged<AppLanguage> onLanguageChanged;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final bool confirmExitEnabled;
+  final ValueChanged<bool>? onConfirmExitChanged;
+
+  /// Reopens the intro guide; the sheet closes itself before calling it.
+  final VoidCallback? onShowOnboarding;
 
   @override
   State<ProfileSettingsSheet> createState() => ProfileSettingsSheetState();
@@ -30,6 +39,7 @@ class ProfileSettingsSheet extends StatefulWidget {
 class ProfileSettingsSheetState extends State<ProfileSettingsSheet> {
   late AppLanguage _language = widget.language;
   late ThemeMode _themeMode = widget.themeMode;
+  late bool _confirmExit = widget.confirmExitEnabled;
 
   @override
   Widget build(BuildContext context) {
@@ -122,6 +132,33 @@ class ProfileSettingsSheetState extends State<ProfileSettingsSheet> {
                 ),
               ),
               const Divider(height: 24),
+              SwitchListTile(
+                key: const Key('confirm-exit-switch'),
+                contentPadding: EdgeInsets.zero,
+                value: _confirmExit,
+                onChanged: (value) {
+                  setState(() => _confirmExit = value);
+                  widget.onConfirmExitChanged?.call(value);
+                },
+                title: Text(
+                  strings.call('confirmExitTitle'),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                subtitle: Text(
+                  strings.call('confirmExitSubtitle'),
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
+              OnboardingMenuTile(
+                strings: strings,
+                onTap: () {
+                  Navigator.of(context).pop();
+                  widget.onShowOnboarding?.call();
+                },
+              ),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: IconBox(

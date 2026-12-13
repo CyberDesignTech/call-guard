@@ -45,6 +45,12 @@ const _operatorSeeds = <(String, String, String)>[
 class DatabaseHelper {
   static const settingBlockShortNumbers = 'block_short_numbers';
   static const settingTermsAcceptedV1 = 'terms_accepted_v1';
+
+  /// `1` once the first-launch guide was shown (or skipped); absent for old installs.
+  static const settingOnboardingCompleted = 'onboarding_completed';
+
+  /// `1` (default when absent) asks for confirmation on the system Back button.
+  static const settingConfirmExit = 'confirm_exit_enabled';
   static const callLogRetentionLimit = 500;
 
   /// Keep equal to `DbContract.BUSY_TIMEOUT_MS` on the Kotlin side.

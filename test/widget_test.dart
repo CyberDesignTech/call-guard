@@ -56,6 +56,13 @@ void main() {
   }
 
   Future<void> pumpApp(WidgetTester tester, {bool termsAccepted = true}) async {
+    // The first-launch guide has its own tests; keep it out of other flows.
+    await tester.runAsync(
+      () => _testDatabase.setSetting(
+        DatabaseHelper.settingOnboardingCompleted,
+        1,
+      ),
+    );
     if (termsAccepted) {
       await tester.runAsync(
         () => _testDatabase.setSetting(
@@ -195,8 +202,8 @@ void main() {
           return <String, dynamic>{
             'appName': 'Call Gate',
             'packageName': 'com.wepr.callguard',
-            'version': '2.6.3',
-            'buildNumber': '40',
+            'version': '2.7.0',
+            'buildNumber': '41',
             'buildSignature': '',
             'installerStore': null,
           };
@@ -220,7 +227,7 @@ void main() {
     );
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
-    expect(find.text('Версія  v2.6.3'), findsOneWidget);
+    expect(find.text('Версія  v2.7.0'), findsOneWidget);
   });
 
   test(
@@ -1142,8 +1149,8 @@ void main() {
         return <String, dynamic>{
           'appName': 'Call Gate',
           'packageName': 'com.wepr.callguard',
-          'version': '2.6.3',
-          'buildNumber': '40',
+          'version': '2.7.0',
+          'buildNumber': '41',
           'buildSignature': '',
           'installerStore': null,
         };
@@ -3009,7 +3016,7 @@ void main() {
     await tester.tap(aboutMenuItem);
     await tester.pumpAndSettle();
     expect(find.text('Call Gate'), findsOneWidget);
-    expect(find.textContaining('v2.6.3'), findsOneWidget);
+    expect(find.textContaining('v2.7.0'), findsOneWidget);
     expect(find.text('© 2026 CyberDesignTech Dev'), findsOneWidget);
     expect(
       find.textContaining('CyberDesignTech Dev із фокусом'),

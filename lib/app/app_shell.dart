@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../data/database_helper.dart';
 import '../l10n/app_strings.dart';
@@ -9,6 +10,8 @@ import '../screens/lists_page.dart';
 import '../screens/more_page.dart';
 import '../screens/schedule_page.dart';
 import '../widgets/common/shield_phone_logo.dart';
+import '../widgets/exit_confirm_dialog.dart';
+import '../widgets/onboarding_guide.dart';
 import '../widgets/profile_settings_sheet.dart';
 import '../widgets/simulate_call_dialog.dart';
 import '../widgets/support_project_dialog.dart';
@@ -69,6 +72,8 @@ class CallGuardShell extends StatefulWidget {
     required this.strings,
     required this.onThemeModeChanged,
     required this.onLanguageChanged,
+    required this.confirmExitEnabled,
+    required this.onConfirmExitChanged,
   });
 
   final DatabaseHelper database;
@@ -121,6 +126,8 @@ class CallGuardShell extends StatefulWidget {
   final AppStrings strings;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final ValueChanged<AppLanguage> onLanguageChanged;
+  final bool confirmExitEnabled;
+  final ValueChanged<bool> onConfirmExitChanged;
 
   @override
   State<CallGuardShell> createState() => CallGuardShellState();
@@ -129,6 +136,7 @@ class CallGuardShell extends StatefulWidget {
 class CallGuardShellState extends State<CallGuardShell> {
   AppSection _section = AppSection.home;
   late final PageController _pageController;
+  bool _exitDialogOpen = false;
 
   @override
   void initState() {
@@ -237,12 +245,42 @@ class CallGuardShellState extends State<CallGuardShell> {
         strings: widget.strings,
         onLanguageChanged: widget.onLanguageChanged,
         onThemeModeChanged: widget.onThemeModeChanged,
+        confirmExitEnabled: widget.confirmExitEnabled,
+        onConfirmExitChanged: widget.onConfirmExitChanged,
+        onShowOnboarding: () {
+          if (!mounted) return;
+          OnboardingGuide.show(this.context, strings: widget.strings);
+        },
       ),
     );
   }
 
+  /// Back on the root screen: ask first (when enabled), then close the activity.
+  /// Dialogs and sheets are separate routes, so they handle Back themselves.
+  Future<void> _handleRootBack(bool didPop) async {
+    if (didPop || _exitDialogOpen) return;
+    _exitDialogOpen = true;
+    try {
+      final leave = await ExitConfirmDialog.show(
+        context,
+        strings: widget.strings,
+      );
+      if (leave == true) await SystemNavigator.pop();
+    } finally {
+      _exitDialogOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    return PopScope<Object?>(
+      canPop: !widget.confirmExitEnabled,
+      onPopInvokedWithResult: (didPop, result) => _handleRootBack(didPop),
+      child: _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 18,

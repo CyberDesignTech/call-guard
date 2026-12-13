@@ -12,6 +12,7 @@ import '../platform/status_tray_lifecycle.dart';
 import '../theme/app_palette.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common/shield_phone_logo.dart';
+import '../widgets/onboarding_guide.dart';
 import '../widgets/terms_welcome_dialog.dart';
 import 'app_shell.dart';
 
@@ -56,6 +57,7 @@ class CallGuardAppState extends State<CallGuardApp>
   int _answeringAutoRemindMinutes = 30;
   bool _answeringEmergencyRepeat = false;
   bool _dndSyncEnabled = false;
+  bool _confirmExitEnabled = true;
   int _openCallJournalRequest = 0;
   int _callHandledRequest = 0;
   int _modeRefreshGeneration = 0;
@@ -224,6 +226,10 @@ class CallGuardAppState extends State<CallGuardApp>
           false,
         );
         _dndSyncEnabled = parseBool('dnd_sync_enabled', false);
+        _confirmExitEnabled = _parseFlag(
+          settings[DatabaseHelper.settingConfirmExit],
+          true,
+        );
         _ready = true;
       });
       if (!termsAccepted) {
@@ -242,6 +248,25 @@ class CallGuardAppState extends State<CallGuardApp>
           );
         }
       }
+      final onboardingDone = _parseFlag(
+        settings[DatabaseHelper.settingOnboardingCompleted],
+        false,
+      );
+      if (!onboardingDone && mounted) {
+        await WidgetsBinding.instance.endOfFrame;
+        final guideContext = _navigatorKey.currentContext;
+        if (mounted && guideContext != null) {
+          await OnboardingGuide.show(
+            guideContext,
+            strings: AppStrings(_language),
+          );
+          // Finished, skipped or left with Back: never show it automatically again.
+          await widget.database.setSetting(
+            DatabaseHelper.settingOnboardingCompleted,
+            1,
+          );
+        }
+      }
       await _reconcileStatusTray(allowPermissionRequest: true);
       await _syncDndStateSafely();
     } catch (error, stackTrace) {
@@ -251,6 +276,10 @@ class CallGuardAppState extends State<CallGuardApp>
       if (mounted) setState(() => _ready = true);
     }
   }
+
+  /// Flags written by this feature are `1`/`0`; legacy booleans are `true`/`false`.
+  bool _parseFlag(String? value, bool fallback) =>
+      value == null ? fallback : (value == '1' || value == 'true');
 
   TimeOfDay _timeOfDay(int minutes) => TimeOfDay(
     hour: (minutes ~/ 60).clamp(0, 23),
@@ -558,6 +587,14 @@ class CallGuardAppState extends State<CallGuardApp>
               strings: strings,
               onThemeModeChanged: _setThemeMode,
               onLanguageChanged: _setLanguage,
+              confirmExitEnabled: _confirmExitEnabled,
+              onConfirmExitChanged: (value) {
+                setState(() => _confirmExitEnabled = value);
+                _persistSetting(
+                  DatabaseHelper.settingConfirmExit,
+                  value ? 1 : 0,
+                );
+              },
             ),
     );
   }
